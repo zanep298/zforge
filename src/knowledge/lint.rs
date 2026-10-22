@@ -14,6 +14,7 @@ use super::items::{self, Cite, Item};
 use super::Knowledge;
 use crate::intake::lint::{Heading, Issue, Severity};
 use crate::intake::record::{self, DecisionKind};
+use crate::run::git::Blobs;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -105,9 +106,10 @@ pub fn lint(k: &Knowledge, rel: &str, text: &str) -> Vec<Issue> {
                         format!("`pinned: {pinned}` is not a known commit"),
                     ));
                 } else {
+                    let mut blobs = Blobs::new(&k.dir);
                     for it in &parsed.items {
                         for cite in &it.evidence {
-                            if let Some(issue) = check_cite(&k.dir, rel, it, &pinned, cite) {
+                            if let Some(issue) = check_cite(&mut blobs, rel, it, &pinned, cite) {
                                 issues.push(issue);
                             }
                         }
@@ -136,15 +138,6 @@ fn commit_exists(dir: &Path, sha: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// `git show <pinned>:<path>`'s raw output, or `None` when the path does
-/// not exist at that commit.
-fn show_at(dir: &Path, pinned: &str, path: &str) -> Option<String> {
-    let out = crate::run::git::run(dir, &["show", &format!("{pinned}:{path}")]).ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 fn cite_label(cite: &Cite) -> String {
     if cite.start == cite.end {
         format!("{}:{}", cite.path, cite.start)
@@ -153,8 +146,14 @@ fn cite_label(cite: &Cite) -> String {
     }
 }
 
-fn check_cite(dir: &Path, rel: &str, item: &Item, pinned: &str, cite: &Cite) -> Option<Issue> {
-    let Some(content) = show_at(dir, pinned, &cite.path) else {
+fn check_cite(
+    blobs: &mut Blobs,
+    rel: &str,
+    item: &Item,
+    pinned: &str,
+    cite: &Cite,
+) -> Option<Issue> {
+    let Some(content) = blobs.show(pinned, &cite.path) else {
         return Some(err(
             rel,
             format!(
