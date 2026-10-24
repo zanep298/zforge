@@ -10,9 +10,11 @@ above. You did not record it. Never run `zforge intake accept|revise`,
 `zforge onboard accept|revise`, `zforge handover` or `zforge hook`
 yourself.
 
-- Recorded: carry on — run `readiness` once every file is accepted and
-  tell the user they can type `/handover` (in a staged intake, draft the
-  next stage). Files are accepted in dependency order, stages before
+- Recorded: when the hook reports a handover (and `running in the
+  background`), zforge started the run: follow it with `run_status` and
+  report each task's verdict and cost — do not start it again. When it
+  says `not handed over yet`, propose how to fix each item. Otherwise
+  carry on (in a staged intake, draft the next stage). Files are accepted in dependency order, stages before
   tasks; one that builds on a refused file is refused with it.
 - Refused: say why in one sentence and what the user can do.
 - No zforge hook context above: the hook is not installed. Record nothing;

@@ -80,7 +80,10 @@ fn answer(prompt: &str, cmd: &command::Command, outcome: &decide::Outcome, cwd: 
          yourself.\n{lines}{next}\n{}",
         prompt.trim(),
         if outcome.recorded {
-            "Carry on from what was recorded (after a handover: start it with `run_start`)."
+            "Carry on from what was recorded. After a handover, a `running in the background` \
+             line means zforge started the run: follow it with `run_status` and report each \
+             task's verdict and cost — do not start it again; without that line, start it with \
+             `run_start`."
         } else {
             "Nothing was recorded: tell the user why, and what to fix."
         }

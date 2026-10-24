@@ -30,7 +30,7 @@ impl Project {
         std::fs::write(
             root.join(".zforge/config.yaml"),
             "project:\n  name: t\n  language: shell\n  test_command: \"sh test.sh\"\n\
-             execution:\n  budget_usd: 1.0\n",
+             execution:\n  budget_usd: 1.0\n  after_accept: none\n",
         )
         .unwrap();
         std::fs::write(root.join("test.sh"), "echo ok\n").unwrap();
@@ -59,6 +59,17 @@ impl Project {
         ]);
         p.intake("F");
         p
+    }
+
+    /// Set `execution.after_accept` (the tests above keep it `none`).
+    fn after_accept(&self, mode: &str) {
+        let cfg = self.root.join(".zforge/config.yaml");
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        std::fs::write(
+            &cfg,
+            text.replace("after_accept: none", &format!("after_accept: {mode}")),
+        )
+        .unwrap();
     }
 
     fn git(&self, args: &[&str]) {
@@ -471,6 +482,53 @@ fn agent_owned_tasks_are_pinned_without_a_decision() {
         .unwrap()
         .clone();
     assert_eq!(pin["revision"], 2);
+}
+
+/// `after_accept: handover`: the acceptance that leaves the intake ready
+/// hands it over in the same message; one that leaves files to settle
+/// does not.
+#[test]
+fn accepting_the_last_file_hands_the_intake_over() {
+    let p = Project::new();
+    p.after_accept("handover");
+    p.review("F", &ALL);
+    let v = p.say("/accept F 01").unwrap();
+    assert!(!user_sees(&v).contains("HANDOVER"), "{v}");
+    assert!(!user_sees(&v).contains("not handed over"), "{v}");
+
+    let v = p.say("/accept all").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✓ HANDOVER-001 recorded: TASK-001"), "{v}");
+    assert!(!seen.contains("running in the background"), "{v}");
+    let m: Value = serde_json::from_str(
+        &std::fs::read_to_string(p.dir("F").join(".records/handovers/HANDOVER-001.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(m["channel"], "claude-prompt");
+
+    // Handed over as it is: `/handover` says so rather than repeating it.
+    let v = p.say("/handover").unwrap();
+    assert!(user_sees(&v).contains("already handed over"), "{v}");
+}
+
+/// `after_accept: run` (the default): the run starts in the background.
+#[test]
+fn accepting_the_last_file_starts_the_run() {
+    let p = Project::new();
+    p.after_accept("run");
+    p.review("F", &ALL);
+    let v = p.say("/accept all").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✓ HANDOVER-001 recorded"), "{v}");
+    assert!(
+        seen.contains("F/HANDOVER-001 running in the background"),
+        "{v}"
+    );
+    assert!(model_sees(&v).contains("do not start it again"), "{v}");
+    assert!(p
+        .root
+        .join(".zforge/runs/features/F/HANDOVER-001/launch.pid")
+        .is_file());
 }
 
 #[test]

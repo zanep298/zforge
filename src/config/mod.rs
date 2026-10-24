@@ -166,6 +166,24 @@ pub struct ExecutionConfig {
     /// feature loop retries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub infra_patterns: Vec<String>,
+    /// What follows the user's acceptance once the intake is ready
+    /// (`run::follow`): hand it over and start the run (default), only hand
+    /// it over, or nothing. `run` also starts the run after `/handover`.
+    #[serde(default)]
+    pub after_accept: AfterAccept,
+}
+
+/// `execution.after_accept`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterAccept {
+    /// Hand the intake over and start its run in the background.
+    #[default]
+    Run,
+    /// Hand it over; the run is started by hand.
+    Handover,
+    /// Record the acceptance only.
+    None,
 }
 
 impl Default for ExecutionConfig {
@@ -180,6 +198,7 @@ impl Default for ExecutionConfig {
             keep_worktrees: false,
             continue_from_previous: true,
             infra_patterns: Vec::new(),
+            after_accept: AfterAccept::default(),
         }
     }
 }

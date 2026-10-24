@@ -10,6 +10,7 @@ use crate::intake::status::DocState;
 use crate::intake::status::Rev;
 use crate::intake::{batch, handover, hash, readiness, review, Intake};
 use crate::knowledge::Knowledge;
+use crate::run::follow;
 use anyhow::{anyhow, bail, Result};
 use std::path::Path;
 
@@ -112,6 +113,13 @@ fn accept(root: &Path, config: &Config, words: &[String], who: &Decider) -> Resu
         }
     }
     after_decision(config, &target, &out);
+    // `execution.after_accept`: ready now → hand over and run.
+    if let (true, Target::Intake(i)) = (out.recorded, &target) {
+        match follow::after_accept(root, i, config, who) {
+            Ok(f) => out.lines.extend(follow::lines(&f)),
+            Err(e) => out.lines.push(format!("✗ not handed over: {e:#}")),
+        }
+    }
     Ok(out)
 }
 
@@ -173,15 +181,10 @@ fn hand_over(root: &Path, config: &Config, words: &[String], who: &Decider) -> R
     let target = Target::Intake(intake);
     let mut out = outcome(&target);
     out.recorded = true;
-    out.lines.push(format!(
-        "✓ {} recorded: {} — {} file(s) pinned, baseline {} ({})",
-        m.id,
-        m.tasks.join(" → "),
-        m.files.len(),
-        m.baseline.branch,
-        hash::short(&m.baseline.commit)
-    ));
+    out.lines.push(follow::handover_line(&m));
     after_decision(config, &target, &out);
+    out.lines
+        .extend(follow::run_lines(&follow::after_handover(root, config, &m)));
     Ok(out)
 }
 
@@ -211,18 +214,21 @@ fn accept_and_hand_over(
             Err(e) => out.lines.push(format!("✗ {f}: {e:#}")),
         }
     }
-    match &done.handover {
-        Ok(m) => out.lines.push(format!(
-            "✓ {} recorded: {} — {} file(s) pinned, baseline {} ({})",
-            m.id,
-            m.tasks.join(" → "),
-            m.files.len(),
-            m.baseline.branch,
-            hash::short(&m.baseline.commit)
-        )),
-        Err(e) => out.lines.push(format!("✗ {e:#}")),
-    }
+    let run = match &done.handover {
+        Ok(m) => {
+            out.lines.push(follow::handover_line(m));
+            Some(m)
+        }
+        Err(e) => {
+            out.lines.push(format!("✗ {e:#}"));
+            None
+        }
+    };
     after_decision(config, &target, &out);
+    if let Some(m) = run {
+        out.lines
+            .extend(follow::run_lines(&follow::after_handover(root, config, m)));
+    }
     Ok(out)
 }
 

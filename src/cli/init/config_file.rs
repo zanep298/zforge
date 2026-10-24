@@ -41,6 +41,9 @@ pub(crate) const EXECUTION_BLOCK: &str = "execution:
   # Output that marks a failing integration check as the environment's fault
   # (retried once; built in: Docker, testcontainers, connection refused, …).
   # infra_patterns: [\"database system is starting up\"]
+  # Once your acceptance leaves an intake ready: hand it over and start the
+  # run (run, the default), only hand it over (handover), or nothing (none).
+  # after_accept: handover
 ";
 
 /// The zforge that writes the config, recorded as `zforge.version` by every

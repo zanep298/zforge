@@ -9,6 +9,7 @@
 
 use crate::cli::confirm;
 use crate::config;
+use crate::intake::handover::Manifest;
 use crate::intake::{batch, hash, lint, review, status::DocState, Intake};
 use anyhow::{anyhow, bail, Result};
 use clap::{Args, Subcommand};
@@ -369,9 +370,11 @@ fn accept_all(i: &Intake) -> Result<()> {
     }
     confirm::type_to_confirm("accept")?;
     let by = std::env::var("USER").ok().filter(|u| !u.is_empty());
+    let who = crate::intake::record::Decider::terminal(by);
     let mut failed = false;
-    for (f, result) in batch::accept_all(i, &files, &crate::intake::record::Decider::terminal(by))?
-    {
+    let mut recorded = false;
+    for (f, result) in batch::accept_all(i, &files, &who)? {
+        recorded |= result.is_ok();
         match result {
             Ok(rev) => println!(
                 "{} accepted {f} revision {} ({})",
@@ -393,10 +396,40 @@ fn accept_all(i: &Intake) -> Result<()> {
     {
         refresh_knowledge(root);
     }
+    if recorded {
+        follow_accept(i, &who);
+    }
     if failed {
         bail!("some files were not accepted");
     }
     Ok(())
+}
+
+/// `execution.after_accept` after the user accepted files of `i` at the
+/// terminal: hand it over and start the run once it is ready. A failure
+/// is reported; the acceptance stands.
+fn follow_accept(i: &Intake, who: &crate::intake::record::Decider) {
+    let Ok(config) = config::load() else { return };
+    let root = config.project_root();
+    match crate::run::follow::after_accept(&root, i, &config, who) {
+        Ok(f) => {
+            let lines = crate::run::follow::lines(&f);
+            if matches!(f, crate::run::follow::Follow::HandedOver { .. }) {
+                refresh_knowledge(&root);
+            }
+            for l in lines {
+                println!("{l}");
+            }
+        }
+        Err(e) => eprintln!("{} not handed over: {e:#}", "✗".red()),
+    }
+}
+
+/// `execution.after_accept: run` after a handover at the terminal.
+fn follow_handover(root: &std::path::Path, config: &config::Config, m: &Manifest) {
+    for l in crate::run::follow::run_lines(&crate::run::follow::after_handover(root, config, m)) {
+        println!("{l}");
+    }
 }
 
 /// Accept (`note = None`) or request changes, after a human confirms.
@@ -419,6 +452,7 @@ fn decide(i: &Intake, rel: &str, note: Option<&str>) -> Result<()> {
     }
     confirm::type_to_confirm(word)?;
     let by = std::env::var("USER").ok().filter(|u| !u.is_empty());
+    let who = crate::intake::record::Decider::terminal(by.clone());
     let rev = match note {
         None => review::accept(i, rel, by)?,
         Some(n) => review::revise(i, rel, by, n)?,
@@ -435,6 +469,9 @@ fn decide(i: &Intake, rel: &str, note: Option<&str>) -> Result<()> {
         .and_then(|p| p.parent())
     {
         refresh_knowledge(root);
+    }
+    if note.is_none() {
+        follow_accept(i, &who);
     }
     Ok(())
 }
@@ -577,6 +614,7 @@ pub fn handover(id: &str, tasks: &[String]) -> Result<()> {
     let m = crate::intake::handover::create(&i, &root, tasks, &config, &r.files, by)?;
     println!("{} {} recorded", "✓".green(), m.id);
     refresh_knowledge(&root);
+    follow_handover(&root, &config, &m);
     Ok(())
 }
 
@@ -649,6 +687,7 @@ fn accept_and_hand_over(
     }
     let m = done.handover?;
     println!("{} {} recorded: {}", "✓".green(), m.id, m.tasks.join(" → "));
+    follow_handover(root, config, &m);
     Ok(())
 }
 

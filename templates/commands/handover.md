@@ -9,9 +9,10 @@ reached you: what it recorded, or why it refused, is in the hook context
 above. You did not record it. Never run `zforge intake accept|revise`,
 `zforge handover` or `zforge hook` yourself.
 
-- Recorded: start the handover with `run_start` (no `task`: the whole
-  handover, in the background), follow it with `run_status`, and report
-  each task's verdict and cost to the user as it lands.
+- Recorded: with a `running in the background` line, zforge started the
+  run — follow it with `run_status` and do not start it again; without
+  one, start it with `run_start` (no `task`: the whole handover, in the
+  background). Report each task's verdict and cost as it lands.
 - Files were still under review: the hook accepted them first (each
   `✓ accepted` line) in the same decision. If it then refused the
   handover, those acceptances stay recorded; a `✗` line says why.

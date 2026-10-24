@@ -11,6 +11,7 @@ pub mod contract;
 pub mod execute;
 pub mod feature;
 pub mod feature_ops;
+pub mod follow;
 pub mod git;
 pub mod guard;
 pub mod integrate;

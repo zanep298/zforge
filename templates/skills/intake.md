@@ -148,9 +148,13 @@ By default the user reviews the whole intake once.
    --note "<what changed and why>"` again, show the new pack.
 7. When all files are accepted, `zforge readiness <ID>`; fix what it lists
    by revising files (each goes through review again).
-8. Show what the handover would pin (readiness lists it) and ask the user
-   to type `/handover` (or run `zforge handover <ID>`). Once the hook
-   reports it recorded, start it with `run_start` and follow it.
+8. By default (`execution.after_accept: run`) the acceptance that leaves
+   the intake ready hands it over and starts its run: the hook says so
+   (`HANDOVER-nnn recorded`, `running in the background`). Follow it with
+   `run_status`; never start it again. When it says `not handed over yet`,
+   fix what readiness lists. With `after_accept: handover|none`, ask the
+   user to type `/handover` (or `zforge handover <ID>`) and start the run
+   with `run_start` when no `running` line came back.
 
 The user may skip step 6: `/handover` while files are under review
 accepts exactly those revisions (in dependency order) and hands over in

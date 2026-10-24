@@ -138,6 +138,13 @@ người dùng chốt 01 nên chính họ chọn chế độ. Khi đó:
   change request chỉ khi thứ stage ghim (REQ, dòng behavior, `D-n`, "Must not
   change", scope) hoặc thứ ngoài repo phải đổi.
 
+**Chốt là chạy (`execution.after_accept`, mặc định `run`).** Lần chốt làm
+intake sẵn sàng — readiness đạt, chưa handover đúng như thế — thì zforge
+handover luôn qua cùng kênh của người dùng rồi chạy run ở nền; `/handover` thủ
+công cũng tự chạy run. Model không phải gọi `run_start`, chỉ theo dõi.
+`handover` chỉ handover, `none` như cũ. Còn file chưa chốt thì không nói gì;
+chốt hết mà readiness hỏng thì báo từng mục.
+
 **Cái giá.** Model được tự điều chỉnh contract cấp task mà không ai duyệt trước;
 kiểm "mất test" là heuristic theo tên (Go, Rust, Python, JS/TS/Dart), còn lại dựa
 vào reviewer. Chế độ mặc định không đổi: không có `tasks: agent` thì như cũ.
