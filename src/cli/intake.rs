@@ -519,6 +519,10 @@ pub fn handover(id: &str, tasks: &[String]) -> Result<()> {
     let config = config::load().map_err(|_| anyhow!("Config not found. Run: zforge init"))?;
     let root = config.project_root();
     let i = Intake::open(&root, id)?;
+    let pending = crate::intake::handover::pending(&i)?;
+    if !pending.is_empty() {
+        return accept_and_hand_over(&i, &root, tasks, &config, &pending);
+    }
     let r = crate::intake::readiness::check(&i, &root, tasks, &config)?
         .with(crate::intake::readiness::runtime(&root))
         .with_project(&config);
@@ -553,6 +557,69 @@ pub fn handover(id: &str, tasks: &[String]) -> Result<()> {
     let m = crate::intake::handover::create(&i, &root, tasks, &config, &r.files, by)?;
     println!("{} {} recorded", "✓".green(), m.id);
     refresh_knowledge(&root);
+    Ok(())
+}
+
+/// `zforge handover <ID>` while files are under review: accept them and
+/// hand over in one confirmation (`handover::accept_and_create_as`).
+fn accept_and_hand_over(
+    i: &Intake,
+    root: &std::path::Path,
+    tasks: &[String],
+    config: &config::Config,
+    pending: &[crate::intake::readiness::Pinned],
+) -> Result<()> {
+    println!(
+        "{} {}: accept what is under review, then hand over",
+        "HANDOVER".bold(),
+        i.id
+    );
+    for f in pending {
+        println!(
+            "  accept {} rev {} ({})",
+            f.file,
+            f.revision,
+            hash::short(&f.sha256)
+        );
+    }
+    println!(
+        "  baseline {}, at most {} verifier iteration(s), budget ${:.2} per run",
+        config.knowledge.baseline,
+        config.execution.max_iterations,
+        config.execution.budget_usd.unwrap_or_default()
+    );
+    println!("  delivery: {}", crate::intake::handover::DELIVERY);
+    print!("Type `handover` to accept and confirm: ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    if answer.trim() != "handover" {
+        bail!("not confirmed; nothing recorded");
+    }
+    let by = std::env::var("USER").ok().filter(|u| !u.is_empty());
+    let who = crate::intake::record::Decider::terminal(by);
+    let done =
+        crate::intake::handover::accept_and_create_as(i, root, tasks, config, pending, &who)?;
+    let mut recorded = false;
+    for (f, r) in &done.accepted {
+        match r {
+            Ok(rev) => {
+                recorded = true;
+                println!(
+                    "{} accepted {f} rev {} ({})",
+                    "✓".green(),
+                    rev.revision,
+                    hash::short(&rev.sha256)
+                );
+            }
+            Err(e) => println!("{} {f}: {e:#}", "✗".red()),
+        }
+    }
+    if recorded {
+        refresh_knowledge(root);
+    }
+    let m = done.handover?;
+    println!("{} {} recorded: {}", "✓".green(), m.id, m.tasks.join(" → "));
     Ok(())
 }
 

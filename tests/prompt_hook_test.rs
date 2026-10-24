@@ -384,6 +384,46 @@ fn handover_records_the_manifest_through_the_prompt() {
 }
 
 #[test]
+fn handover_accepts_what_is_under_review_in_the_same_decision() {
+    let p = Project::new();
+    p.review("F", &ALL);
+    let v = p.say("/handover").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✓ accepted 01-outcome.md rev 1"), "{v}");
+    assert!(seen.contains("✓ HANDOVER-001 recorded: TASK-001"), "{v}");
+    for f in ALL {
+        assert_eq!(p.state("F", f), "accepted", "{f}");
+    }
+    let m: Value = serde_json::from_str(
+        &std::fs::read_to_string(p.dir("F").join(".records/handovers/HANDOVER-001.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(m["files"].as_array().unwrap().len(), ALL.len());
+    // Each acceptance went through the prompt, like `/accept all`.
+    let accepted: Vec<Value> = p
+        .decisions("F")
+        .into_iter()
+        .filter(|d| d["decision"] == "accepted")
+        .collect();
+    assert_eq!(accepted.len(), ALL.len());
+    assert!(accepted.iter().all(|d| d["channel"] == "claude-prompt"));
+}
+
+#[test]
+fn handover_refused_when_a_file_under_review_was_edited_since() {
+    let p = Project::new();
+    p.review("F", &ALL);
+    let task = p.dir("F").join("tasks/TASK-001.md");
+    let text = std::fs::read_to_string(&task).unwrap();
+    std::fs::write(&task, format!("{text}\nedited\n")).unwrap();
+    let v = p.say("/handover").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✗ tasks/TASK-001.md"), "{v}");
+    assert!(seen.contains("not handed over"), "{v}");
+    assert!(!p.dir("F").join(".records/handovers").exists());
+}
+
+#[test]
 fn outside_a_project_the_decision_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let v = hook(dir.path(), dir.path(), "/accept all").unwrap();

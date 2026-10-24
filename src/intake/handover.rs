@@ -142,6 +142,102 @@ pub fn create_as(
     if r.files != confirmed {
         bail!("the accepted revisions changed after they were shown; check readiness again");
     }
+    write_manifest(intake, project_root, config, r, who)
+}
+
+/// Every file of the intake sent for review and not decided on, at the
+/// revision under review, in decision order: what [`accept_and_create_as`]
+/// accepts before handing over, shown to the user first.
+pub fn pending(intake: &Intake) -> Result<Vec<Pinned>> {
+    let statuses = super::review::statuses(intake)?;
+    Ok(super::batch::under_review(intake)?
+        .into_iter()
+        .filter_map(|f| {
+            let rev = statuses.iter().find(|s| s.file == f)?.in_review.clone()?;
+            Some(Pinned {
+                file: f,
+                revision: rev.revision,
+                sha256: rev.sha256,
+            })
+        })
+        .collect())
+}
+
+/// What [`accept_and_create_as`] recorded.
+pub struct AcceptedHandover {
+    /// Each file accepted (or refused), in the order decided.
+    pub accepted: Vec<super::batch::Decided>,
+    /// The manifest, or why there is none: a file refused, or readiness
+    /// failing once everything was accepted.
+    pub handover: Result<Manifest>,
+}
+
+/// Accept `shown` — the files under review the user was shown, exactly at
+/// those revisions — and hand the intake over, in one decision under one
+/// lock. Nothing is accepted when what is under review moved since it was
+/// shown; nothing is handed over when a file is refused or readiness then
+/// fails (the acceptances stay recorded, as if `/accept all` had been
+/// typed). The pinned files must be the ones shown or accepted before.
+pub fn accept_and_create_as(
+    intake: &Intake,
+    project_root: &Path,
+    requested: &[String],
+    config: &Config,
+    shown: &[Pinned],
+    who: &Decider,
+) -> Result<AcceptedHandover> {
+    let _lock = super::review::lock(intake)?;
+    if pending(intake)? != shown {
+        bail!("the files under review changed after they were shown; nothing recorded");
+    }
+    let before: Vec<Pinned> = super::review::statuses(intake)?
+        .into_iter()
+        .filter_map(|s| {
+            let a = s.accepted?;
+            Some(Pinned {
+                file: s.file,
+                revision: a.revision,
+                sha256: a.sha256,
+            })
+        })
+        .collect();
+    let files: Vec<String> = shown.iter().map(|p| p.file.clone()).collect();
+    let accepted = super::batch::accept_all_locked(intake, &files, who)?;
+    let handover = (|| {
+        if let Some((f, _)) = accepted.iter().find(|(_, r)| r.is_err()) {
+            bail!("not handed over: {f} was not accepted");
+        }
+        let r = readiness::check(intake, project_root, requested, config)?
+            .with(readiness::runtime(project_root))
+            .with_project(config);
+        if !r.ready {
+            bail!(
+                "not handed over: {} is not ready:\n{}",
+                intake.id,
+                readiness::render(&r).trim_end()
+            );
+        }
+        let seen = |p: &Pinned| shown.contains(p) || before.contains(p);
+        if let Some(p) = r.files.iter().find(|p| !seen(p)) {
+            bail!(
+                "not handed over: {} rev {} was not shown; check readiness again",
+                p.file,
+                p.revision
+            );
+        }
+        write_manifest(intake, project_root, config, r, who)
+    })();
+    Ok(AcceptedHandover { accepted, handover })
+}
+
+/// Write the next manifest for readiness `r`, with the lock held.
+fn write_manifest(
+    intake: &Intake,
+    project_root: &Path,
+    config: &Config,
+    r: readiness::Readiness,
+    who: &Decider,
+) -> Result<Manifest> {
     let commit = git_head(project_root)?;
     let n = list(intake)?.len() + 1;
     let k = Knowledge::open(config);

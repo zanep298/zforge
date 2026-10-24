@@ -145,6 +145,13 @@ By default the user reviews the whole intake once.
    to type `/handover` (or run `zforge handover <ID>`). Once the hook
    reports it recorded, start it with `run_start` and follow it.
 
+The user may skip step 6: `/handover` while files are under review
+accepts exactly those revisions (in dependency order) and hands over in
+the same decision. So when the pack shows nothing left to settle, run
+`readiness` on what is accepted and tell the user they can type
+`/handover` directly; if it refuses after accepting, the acceptances stay
+recorded and its message says what readiness lists.
+
 **Always note why a file changed.** Every time you send a file again
 (revision 2 and later), pass `--note "<what changed and why>"` (MCP
 `note`) — above all when the user asked for the change in chat instead of

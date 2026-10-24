@@ -26,7 +26,7 @@ intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → p
 | Show what is to be decided | `zforge intake pack <ID>` — brief, summaries, diffs, warnings | agent or user |
 | Accept or ask for changes | type `/accept all` once for the whole intake (accepted in dependency order), `/accept <file>…` or `/revise <file>: <note>` here — or `zforge intake accept <ID> --all` / `zforge intake accept\|revise <ID> <file>` in a terminal | **user** |
 | Check it can be handed over | `zforge readiness <ID>` | agent or user |
-| Hand over | type `/handover` here — or `zforge handover <ID>` in a terminal | **user** |
+| Hand over | type `/handover` here — or `zforge handover <ID>` in a terminal; files still under review are accepted in the same decision | **user** |
 | Build every task, then check integration | `zforge run <HANDOVER> [--async]` | agent or user |
 | Follow a run or a handover | `zforge run status\|log\|cancel <ID>` | agent or user |
 | Record what is built | `zforge knowledge index` | agent or user |

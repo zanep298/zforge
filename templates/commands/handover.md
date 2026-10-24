@@ -1,5 +1,5 @@
 ---
-description: "You (the user) hand an accepted intake over to runs. zforge's prompt hook records it — the assistant cannot — and the assistant then starts the run."
+description: "You (the user) hand an intake over to runs, accepting what is still under review. zforge's prompt hook records it — the assistant cannot — and the assistant then starts the run."
 disable-model-invocation: true
 argument-hint: "[INTAKE]"
 ---
@@ -12,6 +12,9 @@ above. You did not record it. Never run `zforge intake accept|revise`,
 - Recorded: start the handover with `run_start` (no `task`: the whole
   handover, in the background), follow it with `run_status`, and report
   each task's verdict and cost to the user as it lands.
+- Files were still under review: the hook accepted them first (each
+  `✓ accepted` line) in the same decision. If it then refused the
+  handover, those acceptances stay recorded; a `✗` line says why.
 - Refused: show what readiness lists and propose how to fix each item.
 - No zforge hook context above: the hook is not installed. Record nothing;
   tell the user to run `zforge init --force` in this project.

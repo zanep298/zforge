@@ -154,6 +154,10 @@ fn hand_over(root: &Path, config: &Config, words: &[String], who: &Decider) -> R
         [id] => Intake::open(root, id)?,
         _ => bail!("usage: /handover [INTAKE]"),
     };
+    let pending = handover::pending(&intake)?;
+    if !pending.is_empty() {
+        return accept_and_hand_over(config, root, intake, &pending, who);
+    }
     let r = readiness::check(&intake, root, &[], config)?
         .with(readiness::runtime(root))
         .with_project(config);
@@ -176,6 +180,46 @@ fn hand_over(root: &Path, config: &Config, words: &[String], who: &Decider) -> R
         m.baseline.branch,
         hash::short(&m.baseline.commit)
     ));
+    after_decision(config, &target, &out);
+    Ok(out)
+}
+
+/// `/handover` while files are under review: the user's message accepts
+/// exactly what is under review now, then hands over — one decision.
+fn accept_and_hand_over(
+    config: &Config,
+    root: &Path,
+    intake: Intake,
+    pending: &[readiness::Pinned],
+    who: &Decider,
+) -> Result<Outcome> {
+    let done = handover::accept_and_create_as(&intake, root, &[], config, pending, who)?;
+    let target = Target::Intake(intake);
+    let mut out = outcome(&target);
+    for (f, result) in &done.accepted {
+        match result {
+            Ok(rev) => {
+                out.recorded = true;
+                out.lines.push(format!(
+                    "✓ accepted {f} rev {} ({})",
+                    rev.revision,
+                    hash::short(&rev.sha256)
+                ));
+            }
+            Err(e) => out.lines.push(format!("✗ {f}: {e:#}")),
+        }
+    }
+    match &done.handover {
+        Ok(m) => out.lines.push(format!(
+            "✓ {} recorded: {} — {} file(s) pinned, baseline {} ({})",
+            m.id,
+            m.tasks.join(" → "),
+            m.files.len(),
+            m.baseline.branch,
+            hash::short(&m.baseline.commit)
+        )),
+        Err(e) => out.lines.push(format!("✗ {e:#}")),
+    }
     after_decision(config, &target, &out);
     Ok(out)
 }
@@ -294,8 +338,9 @@ fn resolve_file(files: &[String], word: &str, target: &Target) -> Result<String>
     }
 }
 
-/// The only intake whose accepted files pass readiness and are not yet
-/// handed over as they are. With a single intake, that intake even when it
+/// The only intake with files under review (accepted by the handover), or
+/// whose accepted files pass readiness and are not yet handed over as they
+/// are. With a single intake, that intake even when it
 /// is not ready, so the refusal says why.
 fn ready_intake(root: &Path, config: &Config) -> Result<Intake> {
     let ids = crate::status::intake_ids(root);
@@ -303,6 +348,10 @@ fn ready_intake(root: &Path, config: &Config) -> Result<Intake> {
     let mut handed_over = Vec::new();
     for id in &ids {
         let i = Intake::open(root, id)?;
+        if !handover::pending(&i)?.is_empty() {
+            ready.push(i);
+            continue;
+        }
         let r = readiness::check(&i, root, &[], config)?;
         match handover::list(&i)?.into_iter().last() {
             Some(m) if r.ready && m.files == r.files => handed_over.push((i.id.clone(), m.id)),
