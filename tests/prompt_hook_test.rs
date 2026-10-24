@@ -423,6 +423,56 @@ fn handover_refused_when_a_file_under_review_was_edited_since() {
     assert!(!p.dir("F").join(".records/handovers").exists());
 }
 
+/// `tasks: agent`: the user settles the four stages; `review --all` leaves
+/// the task out, and `/handover` pins it as it is — never accepted.
+#[test]
+fn agent_owned_tasks_are_pinned_without_a_decision() {
+    let p = Project::new();
+    let outcome = p.dir("F").join("01-outcome.md");
+    let text = std::fs::read_to_string(&outcome).unwrap();
+    std::fs::write(&outcome, format!("---\ntasks: agent\n---\n\n{text}")).unwrap();
+    p.zforge(&["intake", "review", "F", "--all"]);
+    assert_eq!(p.state("F", "tasks/TASK-001.md"), "draft");
+    let status = p.zforge(&["status", "--json"]);
+    assert!(status.contains("owned by runs"), "{status}");
+
+    let v = p.say("/handover").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✓ HANDOVER-001 recorded: TASK-001"), "{v}");
+    assert!(!seen.contains("accepted tasks/TASK-001.md"), "{v}");
+    let task: Vec<Value> = p
+        .decisions("F")
+        .into_iter()
+        .filter(|d| d["file"] == "tasks/TASK-001.md")
+        .collect();
+    assert_eq!(task.len(), 1, "{task:?}");
+    assert_eq!(task[0]["decision"], "pinned");
+    assert_eq!(task[0]["revision"], 1);
+    assert!(p
+        .dir("F")
+        .join(".records/revisions/tasks__TASK-001/1.md")
+        .is_file());
+
+    // Edited after: the next handover pins the new text as revision 2.
+    let t = p.dir("F").join("tasks/TASK-001.md");
+    let text = std::fs::read_to_string(&t).unwrap();
+    std::fs::write(&t, text.replace("## Output", "## Output\nAlso logged.")).unwrap();
+    let v = p.say("/handover F").unwrap();
+    assert!(user_sees(&v).contains("✓ HANDOVER-002"), "{v}");
+    let m: Value = serde_json::from_str(
+        &std::fs::read_to_string(p.dir("F").join(".records/handovers/HANDOVER-002.json")).unwrap(),
+    )
+    .unwrap();
+    let pin = m["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["file"] == "tasks/TASK-001.md")
+        .unwrap()
+        .clone();
+    assert_eq!(pin["revision"], 2);
+}
+
 #[test]
 fn outside_a_project_the_decision_is_refused() {
     let dir = tempfile::tempdir().unwrap();

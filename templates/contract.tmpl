@@ -6,12 +6,7 @@ current directory (this run's own git worktree) and nowhere else.
 
 ## Rules
 
-- Meet every acceptance criterion. Do not delete or weaken a test, an
-  assertion or a criterion to make the suite pass. Existing test files are
-  checked when the suite passes: one that was changed, deleted or renamed
-  makes it a failure, unless the task's `tests_may_change` lists it. Adding
-  tests is fine. If an existing protected test must change,
-  write a change request rather than editing it.
+{{test_rule}}
 - Inside the contract you choose algorithms and tests. Structure, file
   layout, naming and error/response handling follow the project's
   conventions and the nearest existing code in the module you change —
@@ -42,10 +37,7 @@ current directory (this run's own git worktree) and nowhere else.
 {{protected_tests}}
 ## When the contract itself must change
 
-If the task cannot be done without changing something the contract fixes —
-an output, an interface, a binding decision, an acceptance criterion, the
-scope or the permissions — stop working on the code. Write a change request
-to `{{change_request_path}}` with these sections, then end your turn:
+{{change_scope}}
 
 1. `## Contract in force` — file, revision and the part that must change
 2. `## Evidence` — what you found and what you tried within the contract

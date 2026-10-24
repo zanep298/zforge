@@ -95,7 +95,31 @@ pub fn check(
     let mut problems = Vec::new();
     let in_handover =
         |file: &str| STAGES.contains(&file) || task_id(file).is_some_and(|t| scope.contains(&t));
+    // `tasks: agent` in the accepted outcome: each task is pinned as it is
+    // now, without review or acceptance (`agent_pin`).
+    let agent = statuses
+        .iter()
+        .find(|s| s.file == lint::OUTCOME)
+        .and_then(|s| s.accepted.as_ref())
+        .map(|a| record::read_snapshot(intake, lint::OUTCOME, a.revision))
+        .transpose()?
+        .is_some_and(|t| lint::agent_owns_tasks(&t));
     for s in &statuses {
+        if agent && task_id(&s.file).is_some() {
+            match std::fs::read_to_string(intake.dir.join(&s.file)) {
+                Ok(text) => {
+                    if in_handover(&s.file) {
+                        pinned.push(agent_pin(s, &text));
+                    }
+                    texts.insert(s.file.clone(), text);
+                }
+                Err(_) if in_handover(&s.file) => {
+                    problems.push(format!("{} is missing", s.file));
+                }
+                Err(_) => {}
+            }
+            continue;
+        }
         if let Some(a) = &s.accepted {
             texts.insert(
                 s.file.clone(),
@@ -249,6 +273,7 @@ pub fn check(
         "up to date with upstream",
         accepted_before_upstream(intake, &pinned, &metas, &texts)?
             .into_iter()
+            .filter(|(file, _)| !(agent && task_id(file).is_some()))
             .map(|(file, why)| {
                 format!(
                     "{why}; review it again (`zforge intake review {} {file}`) and accept it if it still holds",
@@ -417,11 +442,35 @@ pub fn stale_reasons(intake: &Intake) -> Result<BTreeMap<String, Vec<String>>> {
             sha256: a.sha256.clone(),
         });
     }
+    // Tasks the runs own are pinned afresh by every handover: never stale.
+    let agent = intake.agent_owns_tasks();
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (file, why) in accepted_before_upstream(intake, &pinned, &metas, &texts)? {
+        if agent && task_id(&file).is_some() {
+            continue;
+        }
         out.entry(file).or_default().push(why);
     }
     Ok(out)
+}
+
+/// The pin of an agent-owned task (`tasks: agent`) at its current `text`:
+/// the revision already holding exactly that text (in force or under
+/// review), else the next one, which the handover writes
+/// (`handover::write_manifest`).
+pub(crate) fn agent_pin(s: &super::status::DocStatus, text: &str) -> Pinned {
+    let sha256 = super::hash::sha256(text);
+    let revision = [&s.accepted, &s.in_review]
+        .into_iter()
+        .flatten()
+        .find(|r| r.sha256 == sha256)
+        .map(|r| r.revision)
+        .unwrap_or(s.last_revision + 1);
+    Pinned {
+        file: s.file.clone(),
+        revision,
+        sha256,
+    }
 }
 
 /// The files of [`stale_reasons`].

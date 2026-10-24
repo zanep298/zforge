@@ -142,11 +142,15 @@ pub fn event_line(e: &RunEvent) -> String {
             }
         ),
         RunEvent::Verified {
-            candidate, commit, ..
+            candidate,
+            commit,
+            tests_changed,
+            ..
         } => format!(
-            "{t} verified — candidate {}{}",
+            "{t} verified — candidate {}{}{}",
             short(candidate),
-            output_note(commit.as_deref())
+            output_note(commit.as_deref()),
+            tests_note(tests_changed)
         ),
         RunEvent::VerifyFailed {
             candidate,
@@ -301,17 +305,29 @@ fn contract_files(project_root: &Path, meta: &RunMeta) -> Vec<String> {
         .collect()
 }
 
+/// The protected tests a pass updated (`tasks: agent`), for the reader.
+fn tests_note(tests: &[String]) -> String {
+    match tests {
+        [] => String::new(),
+        t => format!("; updated protected tests: {}", t.join(", ")),
+    }
+}
+
 /// Verifications, newest last, with the candidate each tested.
 fn verifications(events: &[RunEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match e {
             RunEvent::Verified {
-                candidate, commit, ..
+                candidate,
+                commit,
+                tests_changed,
+                ..
             } => Some(format!(
-                "passed — candidate {}{}",
+                "passed — candidate {}{}{}",
                 short(candidate),
-                output_note(commit.as_deref())
+                output_note(commit.as_deref()),
+                tests_note(tests_changed)
             )),
             RunEvent::VerifyFailed {
                 candidate,

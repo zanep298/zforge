@@ -120,9 +120,12 @@ pub fn review_all(intake: &Intake) -> Result<ReviewAll> {
 pub fn review_all_noted(intake: &Intake, note: &str) -> Result<ReviewAll> {
     let _lock = review::lock(intake)?;
     let log = record::read(intake)?;
+    // Tasks the runs own (`tasks: agent`) are pinned by the handover as
+    // they are, never sent for the user's decision.
+    let tasks = !intake.agent_owns_tasks();
     let statuses: BTreeMap<String, _> = review::statuses(intake)?
         .into_iter()
-        .filter(|s| STAGES.contains(&s.file.as_str()) || task_id(&s.file).is_some())
+        .filter(|s| STAGES.contains(&s.file.as_str()) || (tasks && task_id(&s.file).is_some()))
         .map(|s| (s.file.clone(), s))
         .collect();
     let files: Vec<String> = statuses.keys().cloned().collect();

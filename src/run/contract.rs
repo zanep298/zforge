@@ -429,6 +429,48 @@ fn command_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
 }
 
 impl Contract {
+    /// Whether the runs own this intake's tasks: `tasks: agent` in the
+    /// pinned 01-outcome (`lint::agent_owns_tasks`).
+    pub fn agent_owns_task(&self) -> bool {
+        self.files
+            .iter()
+            .find(|f| f.file == lint::OUTCOME)
+            .is_some_and(|f| lint::agent_owns_tasks(&f.text))
+    }
+
+    /// The reviewer's section for a task the runs own: the stages are the
+    /// contract, and every protected test the pass changed is named.
+    fn ownership_block(&self, weakened: &super::guard::Weakened, changed: &[String]) -> String {
+        if !self.agent_owns_task() {
+            return String::new();
+        }
+        let mut out = String::from(
+            "\n## The runs own this task\n\nThe user settled the four stages only; the task \
+             file below is the runs' own plan. Judge the work against the accepted stages: a \
+             departure from the task's text that the coder names in its summary is fine when \
+             every requirement, behavior row, binding decision and \"Must not change\" still \
+             holds.\n",
+        );
+        if !changed.is_empty() {
+            out.push_str(
+                "\nThese protected tests were changed. Read each change (`git diff <start> -- \
+                 <file>`): updating an expectation the change makes obsolete is fine; a removed \
+                 or loosened assertion, a skipped case, or an expectation that no longer checks \
+                 what a requirement or behavior row says is a `VERDICT: CHANGES` finding.\n\n",
+            );
+            for c in changed {
+                out.push_str(&format!("- `{c}`\n"));
+            }
+        }
+        if !weakened.fewer_assertions.is_empty() {
+            out.push_str("\nFewer assertions than before — look closely:\n\n");
+            for f in &weakened.fewer_assertions {
+                out.push_str(&format!("- {f}\n"));
+            }
+        }
+        out
+    }
+
     pub fn task_file(&self) -> &ContractFile {
         let name = format!("tasks/{}.md", self.task);
         self.files
@@ -501,6 +543,8 @@ impl Contract {
             .replace("{{task_id}}", &self.task)
             .replace("{{intake_id}}", &self.intake)
             .replace("{{handover_id}}", &self.manifest.id)
+            .replace("{{test_rule}}\n", test_rule(self.agent_owns_task()))
+            .replace("{{change_scope}}\n", change_scope(self.agent_owns_task()))
             .replace("{{change_request_path}}", change_request_path)
             .replace("{{verifier_feedback}}\n", &feedback)
             .replace(
@@ -523,11 +567,26 @@ impl Contract {
         test_command: &str,
         knowledge: &select::Selection,
     ) -> String {
+        self.review_prompt_with(start, test_command, knowledge, &Default::default(), &[])
+    }
+
+    /// [`Contract::review_prompt`] for a task the runs own (`tasks: agent`):
+    /// `changed` the protected tests the pass changed, `weakened` what
+    /// `guard::Guard::weakened` found short of a failure.
+    pub fn review_prompt_with(
+        &self,
+        start: &str,
+        test_command: &str,
+        knowledge: &select::Selection,
+        weakened: &super::guard::Weakened,
+        changed: &[String],
+    ) -> String {
         REVIEW_TEMPLATE
             .replace(
                 "{{review_scope}}\n",
                 self.review_scope.as_deref().unwrap_or(""),
             )
+            .replace("{{ownership}}\n", &self.ownership_block(weakened, changed))
             .replace("{{test_command}}", test_command)
             .replace("{{start}}", start)
             .replace("{{task_id}}", &self.task)
@@ -604,6 +663,45 @@ impl Contract {
             })
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+}
+
+/// The code prompt's rule on tests: protected tests untouchable, or — for
+/// a task the runs own — updatable as `guard::Guard::brief_owned` says.
+pub(crate) fn test_rule(owned: bool) -> &'static str {
+    if owned {
+        "- Meet every acceptance criterion. Do not delete or weaken a test, an\n  \
+         assertion or a criterion to make the suite pass. Adding tests is fine.\n  \
+         An existing protected test may be updated only as \"Tests you may\n  \
+         update\" says; a reviewer reads every such change.\n"
+    } else {
+        "- Meet every acceptance criterion. Do not delete or weaken a test, an\n  \
+         assertion or a criterion to make the suite pass. Existing test files are\n  \
+         checked when the suite passes: one that was changed, deleted or renamed\n  \
+         makes it a failure, unless the task's `tests_may_change` lists it. Adding\n  \
+         tests is fine. If an existing protected test must change,\n  \
+         write a change request rather than editing it.\n"
+    }
+}
+
+/// When the code agent writes a change request: anything the contract
+/// fixes, or — for a task the runs own — only what the stages fix.
+fn change_scope(owned: bool) -> &'static str {
+    if owned {
+        "The runs own this task file; the user settled only the four stages. Where\n\
+         the task's own text — its output, acceptance criteria, constraints or\n\
+         `tests_may_change` — does not fit what the stages require, follow the\n\
+         stages and say what you did differently in your summary, under `Task\n\
+         changes`: that needs no change request. Only when something the stages\n\
+         fix must change — a requirement, a behavior row, a binding decision,\n\
+         \"Must not change\", the scope — or something outside this repository\n\
+         is needed, stop working on the code. Write a change request to\n\
+         `{{change_request_path}}` with these sections, then end your turn:\n"
+    } else {
+        "If the task cannot be done without changing something the contract fixes —\n\
+         an output, an interface, a binding decision, an acceptance criterion, the\n\
+         scope or the permissions — stop working on the code. Write a change request\n\
+         to `{{change_request_path}}` with these sections, then end your turn:\n"
     }
 }
 

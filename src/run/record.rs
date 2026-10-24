@@ -204,6 +204,11 @@ pub enum RunEvent {
         /// dropping these from the known list.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         known_passing: Vec<String>,
+        /// Protected tests this pass changed, allowed because the runs own
+        /// the intake's tasks (`tasks: agent`): none removed, and the
+        /// reviewer approved the change. Empty otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tests_changed: Vec<String>,
     },
     /// A review of the passing work started with `allotted_usd` of budget
     /// (`execution.review`). In flight like an attempt: killed mid-call, it
@@ -732,6 +737,7 @@ pub(crate) mod tests {
                 commit: Some("k2".into()),
                 tolerated: Vec::new(),
                 known_passing: Vec::new(),
+                tests_changed: Vec::new(),
             },
         ];
         let mut s = RunState::default();
@@ -823,6 +829,7 @@ pub(crate) mod tests {
                 commit: None,
                 tolerated: Vec::new(),
                 known_passing: Vec::new(),
+                tests_changed: Vec::new(),
             }
         );
         let written = serde_json::to_string(&e).unwrap();
@@ -899,6 +906,7 @@ pub(crate) mod tests {
                     commit: None,
                     tolerated: Vec::new(),
                     known_passing: Vec::new(),
+                    tests_changed: Vec::new(),
                 })
                 .is_err(),
             "verified without verifying"

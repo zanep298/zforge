@@ -34,6 +34,12 @@ pub enum IntakeCmd {
         /// one module with no new interface.
         #[arg(long, conflicts_with = "small")]
         tiny: bool,
+        /// The runs own the task files (`tasks: agent` in 01-outcome): you
+        /// accept the four stages only; tasks are pinned by the handover as
+        /// they are, and a run may update the protected tests its change
+        /// makes obsolete — none removed, every change reviewed.
+        #[arg(long)]
+        agent_tasks: bool,
     },
     /// A new intake amending one already integrated: its stages and tasks
     /// start as drafts copied from the source's accepted revisions.
@@ -133,14 +139,27 @@ pub fn run(cmd: IntakeCmd) -> Result<()> {
     let config = config::load().map_err(|_| anyhow!("Config not found. Run: zforge init"))?;
     let root = config.project_root();
     match cmd {
-        IntakeCmd::New { id, small, tiny } => {
+        IntakeCmd::New {
+            id,
+            small,
+            tiny,
+            agent_tasks,
+        } => {
             let profile = review::NewProfile::from_flags(small, tiny)?;
             let i = review::create_profile(&root, &id, profile)?;
+            if agent_tasks {
+                review::set_agent_tasks(&i)?;
+            }
             println!(
-                "{} created {}{}",
+                "{} created {}{}{}",
                 "✓".green(),
                 i.dir.display(),
-                profile.label()
+                profile.label(),
+                if agent_tasks {
+                    " (tasks owned by runs)"
+                } else {
+                    ""
+                }
             );
             if profile == review::NewProfile::Tiny {
                 println!(
@@ -521,7 +540,8 @@ pub fn handover(id: &str, tasks: &[String]) -> Result<()> {
     let i = Intake::open(&root, id)?;
     let pending = crate::intake::handover::pending(&i)?;
     if !pending.is_empty() {
-        return accept_and_hand_over(&i, &root, tasks, &config, &pending);
+        let pins = crate::intake::handover::task_pins(&i)?;
+        return accept_and_hand_over(&i, &root, tasks, &config, &pending, &pins);
     }
     let r = crate::intake::readiness::check(&i, &root, tasks, &config)?
         .with(crate::intake::readiness::runtime(&root))
@@ -568,6 +588,7 @@ fn accept_and_hand_over(
     tasks: &[String],
     config: &config::Config,
     pending: &[crate::intake::readiness::Pinned],
+    pins: &[crate::intake::readiness::Pinned],
 ) -> Result<()> {
     println!(
         "{} {}: accept what is under review, then hand over",
@@ -577,6 +598,14 @@ fn accept_and_hand_over(
     for f in pending {
         println!(
             "  accept {} rev {} ({})",
+            f.file,
+            f.revision,
+            hash::short(&f.sha256)
+        );
+    }
+    for f in pins {
+        println!(
+            "  pin {} rev {} ({}) as it is — the runs own the tasks",
             f.file,
             f.revision,
             hash::short(&f.sha256)
@@ -598,8 +627,8 @@ fn accept_and_hand_over(
     }
     let by = std::env::var("USER").ok().filter(|u| !u.is_empty());
     let who = crate::intake::record::Decider::terminal(by);
-    let done =
-        crate::intake::handover::accept_and_create_as(i, root, tasks, config, pending, &who)?;
+    let shown: Vec<_> = pending.iter().chain(pins).cloned().collect();
+    let done = crate::intake::handover::accept_and_create_as(i, root, tasks, config, &shown, &who)?;
     let mut recorded = false;
     for (f, r) in &done.accepted {
         match r {

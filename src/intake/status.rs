@@ -87,7 +87,9 @@ pub fn derive(file: &str, log: &[Decision], current: Option<&str>) -> DocStatus 
                 in_review = Some(rev);
                 revision_note = None;
             }
-            DecisionKind::Accepted => {
+            // A handover's pin of an agent-owned task is the revision in
+            // force, like an acceptance.
+            DecisionKind::Accepted | DecisionKind::Pinned => {
                 accepted = Some(rev);
                 in_review = None;
                 revision_note = None;

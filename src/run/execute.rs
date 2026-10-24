@@ -242,10 +242,13 @@ fn prepare(project_root: &Path, meta: &RunMeta) -> Result<(Contract, Config, Age
     }
     // Told before the first attempt, from the tree the agent starts on: a
     // protected test edited by mistake costs a whole attempt.
-    contract.protected_tests = guard_for(&config, &contract, &wt.path).brief(
-        &super::guard::tracked(&wt.path)?,
-        &contract.task_file().text,
-    );
+    let guard = guard_for(&config, &contract, &wt.path);
+    let tracked = super::guard::tracked(&wt.path)?;
+    contract.protected_tests = if contract.agent_owns_task() {
+        guard.brief_owned(&tracked, &contract.task_file().text)
+    } else {
+        guard.brief(&tracked, &contract.task_file().text)
+    };
     report_claude_config(
         &meta.id,
         &super::agent_env::bring_claude_config(project_root, &wt.path)?,
@@ -327,6 +330,8 @@ fn work(
     let guard = guard_for(config, contract, &work_dir);
     // The task's accepted `review:` wins over the project's setting.
     let review = contract.review.unwrap_or(config.execution.review);
+    // `tasks: agent`: protected tests may follow the change, reviewed.
+    let owned = contract.agent_owns_task();
     // What this task's agents get from the project's knowledge (ONBOARD
     // REQ-008): computed once, so the code and review prompts carry the
     // same selection (AC-04), and traced with what was actually included.
@@ -451,7 +456,34 @@ fn work(
                 let changed = guard
                     .changed(&work_dir, &start)
                     .map_err(|e| Halt::Failed(format!("could not check the tests: {e:#}")))?;
-                if !changed.is_empty() {
+                let weakened = if owned {
+                    guard
+                        .weakened(&work_dir, &start, &changed)
+                        .map_err(|e| Halt::Failed(format!("could not check the tests: {e:#}")))?
+                } else {
+                    Default::default()
+                };
+                if owned && !weakened.removed.is_empty() {
+                    return refused_pass(
+                        run,
+                        &last_output,
+                        outcome,
+                        candidate,
+                        weakened
+                            .removed
+                            .iter()
+                            .map(|p| format!("protected test removed: {p}"))
+                            .collect(),
+                        format!(
+                            "The tests passed, but tests were lost from protected test files \
+                             since this task started:\n{}\n\nRestore them. You may update a \
+                             protected test's expectations, but never delete or rename the file \
+                             or remove a test or case.",
+                            bullets(&weakened.removed)
+                        ),
+                    );
+                }
+                if !owned && !changed.is_empty() {
                     return refused_pass(
                         run,
                         &last_output,
@@ -470,7 +502,8 @@ fn work(
                         ),
                     );
                 }
-                if review {
+                // A changed protected test is always reviewed.
+                if review || (owned && !changed.is_empty()) {
                     let state = run.state()?;
                     let left = meta.budget_usd - state.cost_usd;
                     if left < MIN_ALLOTMENT_USD {
@@ -480,8 +513,13 @@ fn work(
                         ))
                         .into());
                     }
-                    let prompt =
-                        contract.review_prompt(&start, &config.project.test_command, &knowledge);
+                    let prompt = contract.review_prompt_with(
+                        &start,
+                        &config.project.test_command,
+                        &knowledge,
+                        &weakened,
+                        &changed,
+                    );
                     let verdict = super::review::review(
                         &Call {
                             run,
@@ -533,6 +571,7 @@ fn work(
                     commit: Some(commit),
                     tolerated: tolerance.tolerated,
                     known_passing: tolerance.known_passing,
+                    tests_changed: if owned { changed.clone() } else { Vec::new() },
                 })?;
             }
             (true, None) => {

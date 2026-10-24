@@ -69,6 +69,21 @@ impl Intake {
         })
     }
 
+    /// Whether the runs own this intake's task files (`tasks: agent` in
+    /// 01-outcome, as it is now or as accepted): tasks are pinned as they
+    /// are, never reviewed, accepted or reconfirmed.
+    pub fn agent_owns_tasks(&self) -> bool {
+        let current = std::fs::read_to_string(self.dir.join(lint::OUTCOME)).unwrap_or_default();
+        lint::agent_owns_tasks(&current)
+            || review::statuses(self)
+                .ok()
+                .and_then(|s| {
+                    let a = s.into_iter().find(|s| s.file == lint::OUTCOME)?.accepted?;
+                    record::read_snapshot(self, lint::OUTCOME, a.revision).ok()
+                })
+                .is_some_and(|t| lint::agent_owns_tasks(&t))
+    }
+
     pub fn records_dir(&self) -> PathBuf {
         self.dir.join(RECORDS_DIR)
     }

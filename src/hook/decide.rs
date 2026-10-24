@@ -154,8 +154,9 @@ fn hand_over(root: &Path, config: &Config, words: &[String], who: &Decider) -> R
         [id] => Intake::open(root, id)?,
         _ => bail!("usage: /handover [INTAKE]"),
     };
-    let pending = handover::pending(&intake)?;
+    let mut pending = handover::pending(&intake)?;
     if !pending.is_empty() {
+        pending.extend(handover::task_pins(&intake)?);
         return accept_and_hand_over(config, root, intake, &pending, who);
     }
     let r = readiness::check(&intake, root, &[], config)?
@@ -185,7 +186,8 @@ fn hand_over(root: &Path, config: &Config, words: &[String], who: &Decider) -> R
 }
 
 /// `/handover` while files are under review: the user's message accepts
-/// exactly what is under review now, then hands over — one decision.
+/// exactly what is under review now (and pins the tasks the runs own),
+/// then hands over — one decision.
 fn accept_and_hand_over(
     config: &Config,
     root: &Path,

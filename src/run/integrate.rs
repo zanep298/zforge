@@ -311,6 +311,7 @@ fn seal(run: &Run, meta: &RunMeta) -> Result<RunState> {
             // against a known-failure list; it simply passes or does not.
             tolerated: Vec::new(),
             known_passing: Vec::new(),
+            tests_changed: Vec::new(),
         }),
         Err(e) => run.append(&RunEvent::Failed {
             at: Utc::now(),

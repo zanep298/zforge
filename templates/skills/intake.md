@@ -94,6 +94,13 @@ per intake.
      files the task may modify. A run that passes only after changing any
      other existing test is not counted. Add it only when the contract
      means it, with exact paths, and say why under Constraints.
+   - With `tasks: agent` in 01-outcome's frontmatter (`zforge intake new
+     <ID> --agent-tasks`), the runs own the task files: the user accepts
+     the four stages only, `review --all` skips tasks, and the handover
+     pins each task as it is. A run may then update a protected test its
+     change makes obsolete (none removed, every change reviewed), so
+     `tests_may_change` is rarely needed; keep tasks lint-clean and in
+     line with the stages, and edit them freely between handovers.
    - `review: true|false` (optional frontmatter): overrides the project's
      `execution.review` for this task. Set `review: true` on risky tasks
      (security, money, data migration, a subtle invariant) so a second

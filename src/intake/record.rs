@@ -32,6 +32,11 @@ pub enum DecisionKind {
     /// comma-separated test names (empty for a clear), `revision` an
     /// incrementing counter of these decisions only.
     BaselineKnown,
+    /// A task's revision pinned by a handover of an intake whose runs own
+    /// the tasks (`lint::agent_owns_tasks`): the revision in force, taken
+    /// as it was — never the user's acceptance of it. `note` names the
+    /// handover.
+    Pinned,
 }
 
 impl DecisionKind {
@@ -41,6 +46,7 @@ impl DecisionKind {
             Self::Accepted => "accepted",
             Self::NeedsRevision => "needs_revision",
             Self::BaselineKnown => "baseline_known",
+            Self::Pinned => "pinned",
         }
     }
 }

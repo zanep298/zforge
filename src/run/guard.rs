@@ -14,6 +14,13 @@
 //! naming the existing protected tests next to the code the task names: a
 //! test edited by mistake costs a whole attempt.
 //!
+//! When the runs own the intake's tasks (`tasks: agent` in 01-outcome), a
+//! protected test may change to follow the task's change — a pinned query,
+//! a constructor's arguments, a fixture — but not lose a test: a file
+//! deleted or renamed away, or a test or case name gone from it
+//! ([`Guard::weakened`]), still fails the pass, and every change goes to
+//! the reviewer, who must find nothing weakened (`run::execute`).
+//!
 //! This is a guard against the plain case, not a proof: a test weakened
 //! inside a file that also holds code (a Rust unit test module, say) or a
 //! test runner reconfigured elsewhere is not seen.
@@ -101,7 +108,124 @@ impl Guard {
     }
 }
 
+/// What [`Guard::weakened`] finds in the protected tests a pass changed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Weakened {
+    /// Tests lost: a file deleted or renamed away, or names gone from it.
+    /// Any of these fails the pass.
+    pub removed: Vec<String>,
+    /// Files with fewer assertions than before: the reviewer looks closer.
+    pub fewer_assertions: Vec<String>,
+}
+
+/// Test and case names in a test file, in the forms the languages zforge
+/// knows write them: Go `func TestX(` and `t.Run("…"` / table `name: "…"`,
+/// Rust `#[test] fn x`, Python `def test_x`, JS/TS/Dart `it|test|describe|
+/// testWidgets("…"`.
+fn test_names(text: &str) -> std::collections::BTreeSet<String> {
+    static PATTERNS: std::sync::OnceLock<Vec<Regex>> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        [
+            r"func\s+((?:Test|Benchmark|Fuzz|Example)\w*)\s*\(",
+            r#"\.Run\(\s*"([^"]+)""#,
+            r#"\bname:\s*"([^"]+)""#,
+            r"#\[(?:\w+::)?test[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)",
+            r"def\s+(test_\w+)",
+            r#"\b(?:it|test|describe|testWidgets)\(\s*['"`]([^'"`]+)"#,
+        ]
+        .iter()
+        .map(|p| Regex::new(p).expect("valid test-name pattern"))
+        .collect()
+    });
+    patterns
+        .iter()
+        .flat_map(|r| r.captures_iter(text).map(|c| c[1].to_string()))
+        .collect()
+}
+
+/// Assertion-like calls in a test file, counted roughly.
+fn assertions(text: &str) -> usize {
+    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    PATTERN
+        .get_or_init(|| {
+            Regex::new(
+                r"\b(?:assert\w*!?|require\.\w+|expect\w*|Expect\w*|t\.(?:Error|Fatal)\w*)\s*\(",
+            )
+            .expect("valid assertion pattern")
+        })
+        .find_iter(text)
+        .count()
+}
+
 impl Guard {
+    /// For protected `changed` files (from [`Guard::changed`]): which lost a
+    /// test since `base` — deleted, renamed away, or with test or case
+    /// names gone — and which only have fewer assertions.
+    pub fn weakened(&self, work_dir: &Path, base: &str, changed: &[String]) -> Result<Weakened> {
+        let out = git::ok(work_dir, &["diff", "--name-status", "-M", base])?;
+        let mut w = Weakened::default();
+        for line in out.lines() {
+            let mut cols = line.split('\t');
+            let (Some(status), Some(path)) = (cols.next(), cols.next()) else {
+                continue;
+            };
+            if !changed.iter().any(|c| c == path) {
+                continue;
+            }
+            match status.chars().next() {
+                Some('D') => w.removed.push(format!("{path}: deleted")),
+                Some('R') => w
+                    .removed
+                    .push(format!("{path}: renamed to {}", cols.next().unwrap_or("?"))),
+                _ => {
+                    let before = git::ok(work_dir, &["show", &format!("{base}:{path}")])?;
+                    let after = std::fs::read_to_string(work_dir.join(path)).unwrap_or_default();
+                    let now = test_names(&after);
+                    let gone: Vec<String> = test_names(&before)
+                        .into_iter()
+                        .filter(|n| !now.contains(n))
+                        .collect();
+                    if !gone.is_empty() {
+                        w.removed
+                            .push(format!("{path}: removed {}", gone.join(", ")));
+                    } else if assertions(&after) < assertions(&before) {
+                        w.fewer_assertions.push(format!(
+                            "{path}: {} assertion(s), {} before",
+                            assertions(&after),
+                            assertions(&before)
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(w)
+    }
+
+    /// The `## Tests you may update` section for a task the runs own
+    /// (`tasks: agent`): which tests are protected, and what may change in
+    /// them.
+    pub fn brief_owned(&self, tracked: &[String], task_text: &str) -> String {
+        let strict = self.brief(tracked, task_text);
+        if strict.is_empty() {
+            return strict;
+        }
+        let rule = "## Tests you may update\n\nThe runs own this intake's tasks: an existing \
+                    protected test may change where your change makes its expectation obsolete \
+                    (a pinned query, a constructor's arguments, a fixture, an expected error the \
+                    accepted stages now define). Never delete or rename a protected test file, \
+                    remove a test or case, or weaken, skip or loosen an assertion: a test or case \
+                    name gone fails the attempt, and a reviewer reads every change to a protected \
+                    test against the accepted stages. Say in your summary, under `Tests updated`, \
+                    which tests changed and why.\n\n";
+        match strict.split_once("\n\n") {
+            Some((_, rest)) => match rest.split_once("\n\n") {
+                Some((_, after)) => format!("{rule}{after}"),
+                None => format!("{rule}{rest}"),
+            },
+            None => strict,
+        }
+    }
+
     /// The prompt section telling the code agent, before it starts, which
     /// tests it may not change: the rule, the task's exemptions, and the
     /// protected files among `tracked` (the worktree's, at the start) near
@@ -289,6 +413,37 @@ fn glob(pattern: &str) -> Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_names_cover_the_common_forms() {
+        let go = "func TestList(t *testing.T) {\n\tt.Run(\"filters any\", func(t *testing.T) {})\n\
+                  \tcases := []struct{ name string }{{name: \"empty\"}}\n}\n";
+        let names = test_names(go);
+        for n in ["TestList", "filters any", "empty"] {
+            assert!(names.contains(n), "{n}: {names:?}");
+        }
+        let rust = "#[test]\nfn adds() {}\n#[tokio::test]\n#[ignore]\nasync fn waits() {}\n";
+        assert_eq!(
+            test_names(rust).into_iter().collect::<Vec<_>>(),
+            ["adds", "waits"]
+        );
+        assert!(test_names("def test_sum():\n").contains("test_sum"));
+        assert!(test_names("it('sums', () => {})").contains("sums"));
+        assert_eq!(
+            assertions("assert_eq!(a, b); require.NoError(t, err); expect(x)"),
+            3
+        );
+    }
+
+    #[test]
+    fn the_owned_brief_allows_updates_and_keeps_the_file_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = Guard::new(None, "", &[], dir.path());
+        let b = g.brief_owned(&[], "");
+        assert!(b.starts_with("## Tests you may update\n\n"), "{b}");
+        assert!(!b.contains("must not change"), "{b}");
+        assert!(b.contains("Protected: files matching"), "{b}");
+    }
 
     fn defaults(test_command: &str, allowed: &[&str], dir: &Path) -> Guard {
         let allowed: Vec<String> = allowed.iter().map(|s| s.to_string()).collect();

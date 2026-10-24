@@ -150,8 +150,11 @@ pub fn create_as(
 /// accepts before handing over, shown to the user first.
 pub fn pending(intake: &Intake) -> Result<Vec<Pinned>> {
     let statuses = super::review::statuses(intake)?;
+    // An agent-owned task under review is pinned as it is, not accepted.
+    let agent = intake.agent_owns_tasks();
     Ok(super::batch::under_review(intake)?
         .into_iter()
+        .filter(|f| !(agent && f.starts_with("tasks/")))
         .filter_map(|f| {
             let rev = statuses.iter().find(|s| s.file == f)?.in_review.clone()?;
             Some(Pinned {
@@ -161,6 +164,25 @@ pub fn pending(intake: &Intake) -> Result<Vec<Pinned>> {
             })
         })
         .collect())
+}
+
+/// The pins of the tasks the runs own (`tasks: agent`), as they are now:
+/// shown with [`pending`] before [`accept_and_create_as`], which pins them
+/// without accepting them. Empty when the user owns the tasks.
+pub fn task_pins(intake: &Intake) -> Result<Vec<Pinned>> {
+    if !intake.agent_owns_tasks() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for s in super::review::statuses(intake)? {
+        if !s.file.starts_with("tasks/") {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(intake.dir.join(&s.file)) {
+            out.push(readiness::agent_pin(&s, &text));
+        }
+    }
+    Ok(out)
 }
 
 /// What [`accept_and_create_as`] recorded.
@@ -173,8 +195,9 @@ pub struct AcceptedHandover {
 }
 
 /// Accept `shown` — the files under review the user was shown, exactly at
-/// those revisions — and hand the intake over, in one decision under one
-/// lock. Nothing is accepted when what is under review moved since it was
+/// those revisions ([`pending`]), followed by the agent-owned tasks' pins
+/// ([`task_pins`]), which are pinned, not accepted — and hand the intake
+/// over, in one decision under one lock. Nothing is accepted when what is under review moved since it was
 /// shown; nothing is handed over when a file is refused or readiness then
 /// fails (the acceptances stay recorded, as if `/accept all` had been
 /// typed). The pinned files must be the ones shown or accepted before.
@@ -187,7 +210,10 @@ pub fn accept_and_create_as(
     who: &Decider,
 ) -> Result<AcceptedHandover> {
     let _lock = super::review::lock(intake)?;
-    if pending(intake)? != shown {
+    let to_accept = pending(intake)?;
+    let mut now = to_accept.clone();
+    now.extend(task_pins(intake)?);
+    if now != shown {
         bail!("the files under review changed after they were shown; nothing recorded");
     }
     let before: Vec<Pinned> = super::review::statuses(intake)?
@@ -201,7 +227,7 @@ pub fn accept_and_create_as(
             })
         })
         .collect();
-    let files: Vec<String> = shown.iter().map(|p| p.file.clone()).collect();
+    let files: Vec<String> = to_accept.iter().map(|p| p.file.clone()).collect();
     let accepted = super::batch::accept_all_locked(intake, &files, who)?;
     let handover = (|| {
         if let Some((f, _)) = accepted.iter().find(|(_, r)| r.is_err()) {
@@ -240,6 +266,7 @@ fn write_manifest(
 ) -> Result<Manifest> {
     let commit = git_head(project_root)?;
     let n = list(intake)?.len() + 1;
+    pin_agent_tasks(intake, &r.files, &format!("HANDOVER-{n:03}"), who)?;
     let k = Knowledge::open(config);
     let mut knowledge_pins = Vec::new();
     for f in knowledge::FILES {
@@ -298,6 +325,52 @@ fn write_manifest(
     text.push('\n');
     crate::fs::write_atomic(&path, text.as_bytes())?;
     Ok(manifest)
+}
+
+/// Record each pinned task revision the user never accepted — an
+/// agent-owned task (`tasks: agent`), pinned as it is — as `pinned` by
+/// `handover`, writing its snapshot when it is a new revision. With the
+/// lock held; the text must still be what readiness pinned.
+fn pin_agent_tasks(intake: &Intake, files: &[Pinned], handover: &str, who: &Decider) -> Result<()> {
+    use super::record::{Decision, DecisionKind};
+    let log = super::record::read(intake)?;
+    for p in files.iter().filter(|p| p.file.starts_with("tasks/")) {
+        let in_force = log.iter().any(|d| {
+            d.file == p.file
+                && d.revision == p.revision
+                && d.sha256 == p.sha256
+                && matches!(d.decision, DecisionKind::Accepted | DecisionKind::Pinned)
+        });
+        if in_force {
+            continue;
+        }
+        let path = super::record::snapshot_path(intake, &p.file, p.revision);
+        if !path.is_file() {
+            let text = std::fs::read_to_string(intake.dir.join(&p.file))?;
+            if super::hash::sha256(&text) != p.sha256 {
+                bail!(
+                    "{} changed after readiness was checked; check again",
+                    p.file
+                );
+            }
+            super::record::write_snapshot(intake, &p.file, p.revision, &text)?;
+        }
+        super::record::append(
+            intake,
+            &Decision {
+                at: Utc::now(),
+                file: p.file.clone(),
+                revision: p.revision,
+                sha256: p.sha256.clone(),
+                decision: DecisionKind::Pinned,
+                channel: who.channel.into(),
+                by: who.by.clone(),
+                session: who.session.clone(),
+                note: format!("pinned by {handover} (tasks: agent)"),
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn git_head(root: &Path) -> Result<String> {

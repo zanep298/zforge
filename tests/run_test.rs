@@ -1914,6 +1914,95 @@ fn a_contract_can_let_a_task_change_a_test() {
     assert_eq!(p.last("RUN-001")["event"], "verified");
 }
 
+/// Hand intake F's tasks to the runs (`tasks: agent` in 01-outcome) and
+/// hand it over again.
+fn agent_owns_tasks(p: &Project) {
+    p.amend("01-outcome.md", "# F\n", "---\ntasks: agent\n---\n\n# F\n");
+    p.hand_over_again();
+}
+
+/// The runs own the tasks: a protected test may follow the change, and is
+/// always reviewed; the pass records which tests changed.
+#[test]
+fn an_agent_owned_task_may_update_a_protected_test_once_reviewed() {
+    let p = Project::new(3.0, 1);
+    agent_owns_tasks(&p);
+    p.stub(
+        &coder_and_reviewer(
+            &p,
+            "true",
+            "- test.sh: expectation updated, nothing weakened\nVERDICT: APPROVE",
+        )
+        .replace(
+            "fi\n",
+            "fi\nprintf '# checked by add_small\\n' >> test.sh\n",
+        ),
+    );
+
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(
+        out.status.success(),
+        "{}\n{:?}",
+        err(&out),
+        p.events("RUN-001")
+    );
+    let last = p.last("RUN-001");
+    assert_eq!(last["event"], "verified");
+    assert_eq!(last["tests_changed"], serde_json::json!(["test.sh"]));
+    assert_eq!(
+        p.count("RUN-001", "reviewed"),
+        1,
+        "reviewed though review is off"
+    );
+    let review = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(review.contains("## The runs own this task"), "{review}");
+    assert!(review.contains("- `test.sh`"), "{review}");
+}
+
+/// The runs own the tasks, but a test removed from a protected file still
+/// fails the pass, before any review.
+#[test]
+fn an_agent_owned_task_may_not_remove_a_test() {
+    let p = Project::new(3.0, 1);
+    std::fs::create_dir_all(p.root.join("tests")).unwrap();
+    std::fs::write(
+        p.root.join("tests/add.test.js"),
+        "test(\"adds\", () => expect(add(2, 3)).toBe(5));\n",
+    )
+    .unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "js",
+    ]);
+    agent_owns_tasks(&p);
+    p.stub(&format!(
+        "printf '' > tests/add.test.js\n{}",
+        fix_and_report()
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(!out.status.success());
+    let failed = p
+        .events("RUN-001")
+        .into_iter()
+        .find(|e| e["event"] == "verify_failed")
+        .expect("the pass was refused");
+    assert_eq!(
+        failed["failed_tests"],
+        serde_json::json!(["protected test removed: tests/add.test.js: removed adds"])
+    );
+    assert_eq!(p.count("RUN-001", "reviewed"), 0);
+    let prompt = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(prompt.contains("## Tests you may update"), "{prompt}");
+    assert!(prompt.contains("under `Task\nchanges`"), "{prompt}");
+}
+
 // ─── what the agent gets besides the contract (run::agent_env) ──────────────
 
 /// A project that ignores `.claude/`: the run brings the agent definitions

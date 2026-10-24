@@ -111,6 +111,37 @@ bị `deny` `Bash(zforge intake accept*)`, `Bash(zforge handover*)`… và thêm
 tình", không phải chống code chạy dưới quyền của chính người dùng: một tiến trình
 cùng user vẫn có thể giả input của hook, cũng như có thể tự cấp pty cho CLI.
 
+### Sửa đổi 24/10/2026 — handover chốt luôn file đang review; task do run sở hữu
+
+**Vì sao.** Ở `promotion-engine`, 13/14 change request chỉ xin thêm
+`tests_may_change` (test `go-sqlmock` ghim SQL, `NewService` đổi tham số). Mỗi cái
+là ba lần chốt — CR, task, handover mới — nên intake `PHC-15700` có 9 handover,
+TASK-001 và TASK-003 được chốt 4–6 lần. Người dùng chỉ muốn chốt outcome,
+behavior, solution và breakdown.
+
+**Handover chốt luôn.** `/handover` và `zforge handover <ID>` khi còn file đang
+review: hiện từng file (revision, hash), một lần xác nhận, rồi dưới một lock chốt
+đúng các revision đã hiện (theo thứ tự phụ thuộc), kiểm readiness và ghi
+manifest. Hàng review đổi sau khi hiện → không ghi gì. Một file bị từ chối hoặc
+readiness hỏng → không handover; các file đã chốt vẫn giữ, như `/accept all`.
+Vẫn chỉ hai kênh của D1.
+
+**`tasks: agent`.** Frontmatter của 01-outcome (`intake new --agent-tasks`);
+người dùng chốt 01 nên chính họ chọn chế độ. Khi đó:
+- task không review, không chốt, không stale; readiness lint nội dung hiện tại,
+  handover ghim nguyên văn (snapshot + quyết định `pinned`, không phải `accepted`);
+- run được sửa test được bảo vệ khi thay đổi làm kỳ vọng cũ lỗi thời, nhưng mất
+  file, đổi tên file, hay mất tên test/case (`guard::Guard::weakened`) vẫn là
+  thất bại; mỗi thay đổi như vậy bắt buộc qua reviewer (dù `review` tắt), đối
+  chiếu với các stage đã chốt; `verified.tests_changed` ghi lại;
+- agent theo stage khi task viết khác, ghi vào phần `Task changes` của summary;
+  change request chỉ khi thứ stage ghim (REQ, dòng behavior, `D-n`, "Must not
+  change", scope) hoặc thứ ngoài repo phải đổi.
+
+**Cái giá.** Model được tự điều chỉnh contract cấp task mà không ai duyệt trước;
+kiểm "mất test" là heuristic theo tên (Go, Rust, Python, JS/TS/Dart), còn lại dựa
+vào reviewer. Chế độ mặc định không đổi: không có `tasks: agent` thì như cũ.
+
 ---
 
 ## D2 — Nhập thay đổi Markdown và bảo đảm bản review khớp contract thực thi

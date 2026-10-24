@@ -276,7 +276,10 @@ mod tests {
     #[test]
     fn agents_and_run_prompts_state_the_same_rules() {
         let code = agent("code-agent.md");
-        let contract = include_str!("../templates/contract.tmpl");
+        // The test rule is filled in by `run::contract` (strict unless the
+        // runs own the tasks).
+        let contract = include_str!("../templates/contract.tmpl")
+            .replace("{{test_rule}}\n", crate::run::contract::test_rule(false));
         for h in crate::intake::lint::CHANGE_SECTIONS {
             assert!(code.contains(h.name), "code-agent lacks {h}");
             assert!(contract.contains(h.name), "contract.tmpl lacks {h}");

@@ -157,6 +157,37 @@ pub fn is_small(outcome: &str) -> bool {
         .is_some_and(|p| [PROFILE_SMALL, PROFILE_TINY, PROFILE_FIXUP].contains(&p.as_str()))
 }
 
+/// `tasks:` in 01-outcome's frontmatter: the run owns the task files.
+pub const TASKS_AGENT: &str = "agent";
+
+/// Whether `01-outcome.md`'s text hands the task files to the runs
+/// (`tasks: agent`): the user settles the four stages only; each task is
+/// pinned by the handover as it is, never reviewed or accepted, and a run
+/// may update the tests its change makes obsolete (`run::guard`) as long as
+/// none is removed and the reviewer agrees nothing was weakened.
+pub fn agent_owns_tasks(outcome: &str) -> bool {
+    let (Some(fm), _) = split_frontmatter(outcome) else {
+        return false;
+    };
+    serde_yaml::from_str::<serde_yaml::Value>(fm)
+        .ok()
+        .and_then(|v| v.get("tasks")?.as_str().map(|t| t.trim().to_lowercase()))
+        .as_deref()
+        == Some(TASKS_AGENT)
+}
+
+/// `outcome` with `tasks: agent` in its frontmatter (`intake new
+/// --agent-tasks`).
+pub fn with_agent_tasks(outcome: &str) -> String {
+    if agent_owns_tasks(outcome) {
+        return outcome.to_string();
+    }
+    match outcome.strip_prefix("---\n") {
+        Some(rest) => format!("---\ntasks: {TASKS_AGENT}\n{rest}"),
+        None => format!("---\ntasks: {TASKS_AGENT}\n---\n\n{outcome}"),
+    }
+}
+
 /// Whether `01-outcome.md`'s text marks the intake tiny: one task.
 pub fn is_tiny(outcome: &str) -> bool {
     profile(outcome).as_deref() == Some(PROFILE_TINY)
@@ -553,6 +584,21 @@ fn lint_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_agent_is_read_from_the_outcome_frontmatter() {
+        assert!(!agent_owns_tasks("# F\n"));
+        assert!(agent_owns_tasks("---\ntasks: agent\n---\n# F\n"));
+        assert!(agent_owns_tasks(
+            "---\nprofile: small\ntasks: Agent\n---\n# F\n"
+        ));
+        assert!(!agent_owns_tasks("---\ntasks: user\n---\n# F\n"));
+        let added = with_agent_tasks("---\nprofile: small\n---\n\n# F\n");
+        assert!(agent_owns_tasks(&added), "{added}");
+        assert_eq!(profile(&added).as_deref(), Some(PROFILE_SMALL));
+        assert!(agent_owns_tasks(&with_agent_tasks("# F\n")));
+        assert_eq!(with_agent_tasks(&added), added);
+    }
 
     const OUTCOME_OK: &str = "# F — Outcome\n\n## Yêu cầu\n\n- REQ-001: lọc theo trạng thái\n- **REQ-002**: giữ thứ tự\n\n## Câu hỏi còn mở\n\n- [x] đã xong\n- [ ] còn phân quyền?\n";
 
