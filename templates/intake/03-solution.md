@@ -23,6 +23,27 @@
        Store->>CLI: tasks
      ``` -->
 
+## Data model
+
+<!-- When the change touches stored data: every table it adds or changes as
+     a ```mermaid erDiagram — columns with types, keys (PK, FK, UK) and the
+     relations between tables — then the migration in one line each (new
+     column default, backfill, index). Delete this section when no stored
+     data changes.
+
+     ```mermaid
+     erDiagram
+       TASK ||--o{ TASK_TAG : has
+       TASK {
+         bigint id PK
+         varchar status "open|done"
+       }
+       TASK_TAG {
+         bigint task_id FK
+         varchar tag
+       }
+     ``` -->
+
 ## Binding decisions
 
 <!-- What implementation may not change without an amendment. One row each.

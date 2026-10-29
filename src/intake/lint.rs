@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 pub const OUTCOME: &str = "01-outcome.md";
+pub const SOLUTION: &str = "03-solution.md";
 pub const BREAKDOWN: &str = "04-breakdown.md";
 pub const CHANGES_PREFIX: &str = "changes/";
 

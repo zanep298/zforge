@@ -6,7 +6,10 @@
 
      | # | Decision | Why | Rejected alternative |
      |---|----------|-----|----------------------|
-     | D-1 | Status is an enum, not free text | REQ-001: unknown is an error | free text | -->
+     | D-1 | Status is an enum, not free text | REQ-001: unknown is an error | free text |
+
+     When stored data changes, add "## Data model" with a ```mermaid
+     erDiagram of every table added or changed. -->
 
 ## Binding decisions
 

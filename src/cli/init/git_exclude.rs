@@ -27,7 +27,7 @@ pub(crate) const END: &str = "# <<< zforge init --git-exclude <<<";
 
 const AGENT_DIRS: [&str; 3] = [".claude/agents", ".codex/agents", ".opencode/agents"];
 const RULES: [&str; 3] = ["coding-style.md", "testing.md", "security.md"];
-const COMMANDS: [&str; 3] = ["accept.md", "revise.md", "handover.md"];
+const COMMANDS: [&str; 4] = ["accept.md", "revise.md", "handover.md", "change.md"];
 /// Files init writes or edits whatever their content.
 const PLAIN: [&str; 4] = [
     ".claude/settings.json",
