@@ -305,7 +305,7 @@ mod tests {
         for gone in [
             "root_dir",
             "opencode",
-            "tasks:",
+            "  tasks:",
             "memory:",
             "\nreview:",
             "auto_approve",

@@ -230,6 +230,14 @@ fn prepare(project_root: &Path, meta: &RunMeta) -> Result<(Contract, Config, Age
     let guard = guard_for(&config, &contract, &wt.path);
     let tracked = super::guard::tracked(&wt.path)?;
     contract.protected_tests = guard.brief(&tracked, &contract.task_file().text);
+    let intake = crate::intake::Intake::open(project_root, &meta.intake)?;
+    let added = super::added::list(&intake, &contract.manifest.id)?.len();
+    contract.new_tasks = super::added::brief(
+        contract.agent_owns_task(),
+        &contract.task,
+        &super::added::dir(&super::record::Run::open(project_root, &meta.id)?),
+        config.execution.max_added_tasks.saturating_sub(added),
+    );
     report_claude_config(
         &meta.id,
         &super::agent_env::bring_claude_config(project_root, &wt.path)?,

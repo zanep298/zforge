@@ -99,7 +99,9 @@ per intake.
      01-outcome, 02-behavior and 03-solution only, `review --all` skips
      the breakdown and tasks, and the handover pins each as it is. A run
      follows the stages where its task does not fit them and may add
-     tasks the outcome needs (see "Tasks added by a run"). Keep the
+     tasks the outcome needs: once its run is verified, zforge numbers,
+     pins and runs them in the same handover (at most
+     `execution.max_added_tasks`, default 10). Keep the
      breakdown and tasks lint-clean and in line with the stages, and edit
      them freely between handovers. `tasks: user` in 01-outcome's
      frontmatter keeps them with the user: reviewed and accepted like the

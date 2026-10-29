@@ -252,12 +252,10 @@ enum Started {
 }
 
 fn drive(project_root: &Path, handover: &str) -> Result<FeatureState> {
-    let h = contract::load_handover(project_root, handover)?;
+    let mut h = contract::load_handover(project_root, handover)?;
+    let config = execute::load_config(project_root)?;
     // Independent ready tasks run side by side, each in its own worktree.
-    let parallel = execute::load_config(project_root)
-        .map(|c| c.execution.parallel)
-        .unwrap_or(1)
-        .max(1);
+    let parallel = config.execution.parallel.max(1);
     let mut own = BTreeSet::new();
     let mut refused = BTreeSet::new();
     let mut stacked = BTreeSet::new();
@@ -325,6 +323,33 @@ fn drive(project_root: &Path, handover: &str) -> Result<FeatureState> {
                         .map(|r| format!(" — {r}"))
                         .unwrap_or_default()
                 );
+                if state.status == RunStatus::Verified && done.what != integrate::TASK {
+                    let c = super::added::collect(
+                        project_root,
+                        &h,
+                        &done.run,
+                        &done.what,
+                        config.execution.max_added_tasks,
+                    )
+                    .unwrap_or_else(|e| {
+                        eprintln!("✗ tasks added by {}: {e:#}", done.run.id);
+                        super::added::Collected::default()
+                    });
+                    for a in &c.added {
+                        eprintln!("+ {} added by {} ({})", a.task, a.by_run, a.from_task);
+                    }
+                    for (file, why) in &c.refused {
+                        eprintln!("✗ task {file} from {} not added: {why}", done.run.id);
+                    }
+                    if !c.added.is_empty() {
+                        match contract::load_handover(project_root, handover) {
+                            Ok(new) => h = new,
+                            Err(e) => {
+                                failure.get_or_insert(e);
+                            }
+                        }
+                    }
+                }
                 if state.status == RunStatus::Cancelled
                     && state
                         .reason

@@ -48,6 +48,8 @@ pub(crate) const EXECUTION_BLOCK: &str = "execution:
   # baseline_compare: false
   # How many ready tasks of a handover run at once, each in its worktree.
   # parallel: 3
+  # How many tasks the runs may add to one handover (work no task covers).
+  # max_added_tasks: 10
   # notify_command: osascript -e \"display notification \\\"$ZFORGE_SUMMARY\\\" with title \\\"zforge\\\"\"
 ";
 

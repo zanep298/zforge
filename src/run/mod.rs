@@ -5,6 +5,7 @@
 //! only source of truth for the run's state ([`record`]). Views such as
 //! `progress.md` are generated from the log and carry no authority.
 
+pub mod added;
 pub mod agent_env;
 pub mod compare;
 pub mod contract;

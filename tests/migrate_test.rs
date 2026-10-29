@@ -228,7 +228,7 @@ fn migrate_moves_a_project_to_v15() {
         config.starts_with("# my project\nproject:\n  name: app # shown in status\n"),
         "{config}"
     );
-    for gone in ["root_dir", "opencode", "tasks:", "memory:", "auto_approve"] {
+    for gone in ["root_dir", "opencode", "  tasks:", "memory:", "auto_approve"] {
         assert!(!config.contains(gone), "{gone}: {config}");
     }
     assert!(config.contains("execution:"), "{config}");

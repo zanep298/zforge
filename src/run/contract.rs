@@ -59,6 +59,9 @@ pub struct Contract {
     /// The `## Tests you may update` section (`guard::Guard::brief`),
     /// set once the worktree exists; empty until then.
     pub protected_tests: String,
+    /// The `## Work no task covers` section (`added::brief`), set with
+    /// [`Self::protected_tests`]; empty when the run may add no task.
+    pub new_tasks: String,
     /// Every file the manifest pins, verified.
     pub files: Vec<ContractFile>,
     /// The handover's pinned knowledge (ONBOARD TASK-007), verified; empty
@@ -161,6 +164,7 @@ pub fn load(project_root: &Path, handover_id: &str, task: &str) -> Result<Contra
         tests_may_change: meta.tests_may_change,
         review: meta.review,
         protected_tests: String::new(),
+        new_tasks: String::new(),
         files: h.files,
         knowledge: h.knowledge,
         previous_attempt: None,
@@ -312,6 +316,27 @@ pub fn load_handover(project_root: &Path, handover_id: &str) -> Result<Handover>
         .into_iter()
         .filter_map(|(_, p)| std::fs::canonicalize(p).ok())
         .collect();
+
+    // Tasks the runs added since (`added`), verified like the pins.
+    let mut manifest = manifest;
+    for a in super::added::list(&intake, id)? {
+        let file = format!("tasks/{}.md", a.task);
+        let text = record::read_snapshot(&intake, &file, a.revision)
+            .with_context(|| format!("{file}, added to {id} by {}", a.by_run))?;
+        if hash::sha256(&text) != a.sha256 {
+            bail!(
+                "{file}, added to {id} by {}, does not match; nothing was run",
+                a.by_run
+            );
+        }
+        manifest.tasks.push(a.task.clone());
+        files.push(ContractFile {
+            file,
+            revision: a.revision,
+            sha256: a.sha256,
+            text,
+        });
+    }
 
     Ok(Handover {
         intake: intake.id,
@@ -556,6 +581,7 @@ impl Contract {
             .replace("{{project_knowledge}}\n", &Self::knowledge_block(knowledge))
             .replace("{{reference_docs}}\n", &self.reference_block())
             .replace("{{protected_tests}}\n", &self.protected_tests)
+            .replace("{{new_tasks}}\n", &self.new_tasks)
             .replace("{{task_contract}}", self.task_file().text.trim_end())
             .replace("{{stage_context}}", &self.stage_context())
     }

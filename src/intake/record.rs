@@ -78,6 +78,9 @@ pub const DECISIONS_FILE: &str = "decisions.jsonl";
 pub const CHANNEL_CLI: &str = "cli";
 pub const CHANNEL_TTY: &str = "cli-tty";
 pub const CHANNEL_PROMPT: &str = "claude-prompt";
+/// A task a run added to its handover, pinned by that run (`run::added`):
+/// never a decision of the user's.
+pub const CHANNEL_RUN: &str = "run";
 
 /// Who records a user's decision, and through which channel (D1): a human
 /// at a terminal, or the user's own message to Claude Code as the prompt

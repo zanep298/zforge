@@ -2404,3 +2404,94 @@ fn independent_tasks_run_side_by_side() {
     // TASK-002 waited for TASK-001.
     assert!(at("TASK-002.start") > at("TASK-001.end"));
 }
+
+/// The runs own the tasks: an agent that finds work no task covers writes
+/// it as a task file; once its run is verified the task is numbered,
+/// pinned and run by the same loop. One serving no accepted requirement
+/// is refused.
+#[test]
+fn a_run_adds_a_task_the_loop_then_runs() {
+    let p = Project::with(3.0, 3, &[("TASK-001", "")], "sh test.sh");
+    std::fs::write(
+        p.marks.join("extra.md"),
+        task("TASK-900", "TASK-001").replace("# TASK-900", "# TASK-900 — the extra work"),
+    )
+    .unwrap();
+    std::fs::write(p.marks.join("bad.md"), task_for("TASK-901", "REQ-999", "")).unwrap();
+    p.stub(&per_task(
+        &p,
+        &format!(
+            "if [ \"$task\" = TASK-001 ]; then\n\
+             dir=$(sed -n 's/.*task file under `\\([^`]*\\)\\/`.*/\\1/p' {m}/prompt | head -1)\n\
+             mkdir -p \"$dir\" && cp {m}/extra.md \"$dir/a.md\" && cp {m}/bad.md \"$dir/b.md\"\nfi",
+            m = p.marks.display()
+        ),
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let e = err(&out);
+    assert!(e.contains("+ TASK-002 added by RUN-001 (TASK-001)"), "{e}");
+    assert!(
+        e.contains("task b.md from RUN-001 not added: REQ-999 is not an accepted requirement"),
+        "{e}"
+    );
+    assert_eq!(
+        states(&p, "HANDOVER-001"),
+        expect(&[("TASK-001", "verified"), ("TASK-002", "verified")])
+    );
+    // TASK-002 started from TASK-001's output, and the integration ran last.
+    let start = status_json(&p, "RUN-002")["meta"]["start"].clone();
+    assert_eq!(start["from"][0]["task"], "TASK-001");
+    assert_eq!(status_json(&p, "RUN-003")["meta"]["kind"], "integration");
+
+    let i = p.root.join(".zforge/intakes/F");
+    let written = std::fs::read_to_string(i.join("tasks/TASK-002.md")).unwrap();
+    assert!(
+        written.starts_with("---\nid: TASK-002\nparent: F\n"),
+        "{written}"
+    );
+    assert!(written.contains("# TASK-002 — the extra work"), "{written}");
+    let decisions = std::fs::read_to_string(i.join(".records/decisions.jsonl")).unwrap();
+    assert!(
+        decisions.contains("\"note\":\"added by RUN-001 (TASK-001) to HANDOVER-001\""),
+        "{decisions}"
+    );
+}
+
+/// `execution.max_added_tasks` caps what the runs add to one handover.
+#[test]
+fn added_tasks_are_capped_per_handover() {
+    let p = Project::with(3.0, 3, &[("TASK-001", "")], "sh test.sh");
+    let cfg = p.root.join(".zforge/config.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        text.replace("parallel: 1", "parallel: 1\n  max_added_tasks: 1"),
+    )
+    .unwrap();
+    std::fs::write(p.marks.join("extra.md"), task("TASK-900", "TASK-001")).unwrap();
+    p.stub(&per_task(
+        &p,
+        &format!(
+            "dir=$(sed -n 's/.*task file under `\\([^`]*\\)\\/`.*/\\1/p' {m}/prompt | head -1)\n\
+             if [ -n \"$dir\" ]; then mkdir -p \"$dir\" && cp {m}/extra.md \"$dir/a.md\" && cp {m}/extra.md \"$dir/b.md\"; fi",
+            m = p.marks.display()
+        ),
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let e = err(&out);
+    assert!(e.contains("+ TASK-002 added by RUN-001"), "{e}");
+    assert!(
+        e.contains("b.md from RUN-001 not added: HANDOVER-001 already has 1 added tasks"),
+        "{e}"
+    );
+    // Told nothing once the cap is reached: TASK-002's run adds none.
+    assert!(!e.contains("added by RUN-002"), "{e}");
+    assert_eq!(
+        states(&p, "HANDOVER-001"),
+        expect(&[("TASK-001", "verified"), ("TASK-002", "verified")])
+    );
+}

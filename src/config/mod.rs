@@ -180,6 +180,13 @@ pub struct ExecutionConfig {
     /// How many ready tasks of a handover run at once (`run::feature_ops`).
     #[serde(default = "default_parallel")]
     pub parallel: usize,
+    /// How many tasks the runs may add to one handover (`run::added`).
+    #[serde(default = "default_max_added_tasks")]
+    pub max_added_tasks: usize,
+}
+
+fn default_max_added_tasks() -> usize {
+    10
 }
 
 fn default_parallel() -> usize {
@@ -214,6 +221,7 @@ impl Default for ExecutionConfig {
             notify_command: None,
             baseline_compare: true,
             parallel: default_parallel(),
+            max_added_tasks: default_max_added_tasks(),
         }
     }
 }
