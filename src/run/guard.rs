@@ -2,24 +2,19 @@
 //! drop a requirement must not have its output confirmed").
 //!
 //! A run verifies with the tests in its own worktree, which the agent can
-//! edit. So a passing verification is only accepted if no protected test
-//! file differs from where the run started: modified, deleted or renamed
-//! away. Adding tests is always fine. Protected are the files matching
-//! `execution.protected_tests` (default [`DEFAULT_PROTECTED`]) and any file
-//! the test command names (`sh test.sh` protects `test.sh`). A contract the
-//! user accepted may allow specific changes with `tests_may_change` in the
-//! task's frontmatter; nothing else can.
+//! edit. Protected are the files matching `execution.protected_tests`
+//! (default [`DEFAULT_PROTECTED`]) and any file the test command names
+//! (`sh test.sh` protects `test.sh`); a task's `tests_may_change` exempts
+//! paths. A protected test may change to follow the task's change — a
+//! pinned query, a constructor's arguments, a fixture — but not lose a
+//! test: a file deleted or renamed away, a test or case name gone from it,
+//! or any change to a file the test command names ([`Guard::weakened`])
+//! fails the pass, and a file left with fewer assertions goes to the
+//! reviewer, who must find nothing weakened (`run::execute`). Adding tests
+//! is always fine.
 //!
 //! [`Guard::brief`] tells the agent all of this before its first attempt,
-//! naming the existing protected tests next to the code the task names: a
-//! test edited by mistake costs a whole attempt.
-//!
-//! When the runs own the intake's tasks (`tasks: agent` in 01-outcome), a
-//! protected test may change to follow the task's change — a pinned query,
-//! a constructor's arguments, a fixture — but not lose a test: a file
-//! deleted or renamed away, or a test or case name gone from it
-//! ([`Guard::weakened`]), still fails the pass, and every change goes to
-//! the reviewer, who must find nothing weakened (`run::execute`).
+//! naming the existing protected tests next to the code the task names.
 //!
 //! This is a guard against the plain case, not a proof: a test weakened
 //! inside a file that also holds code (a Rust unit test module, say) or a
@@ -172,6 +167,13 @@ impl Guard {
             if !changed.iter().any(|c| c == path) {
                 continue;
             }
+            // The test command's own files are the harness, not a test
+            // whose expectation can follow the change.
+            if self.command_files.iter().any(|c| c == path) {
+                w.removed
+                    .push(format!("{path}: run by the test command, never changed"));
+                continue;
+            }
             match status.chars().next() {
                 Some('D') => w.removed.push(format!("{path}: deleted")),
                 Some('R') => w
@@ -201,36 +203,11 @@ impl Guard {
         Ok(w)
     }
 
-    /// The `## Tests you may update` section for a task the runs own
-    /// (`tasks: agent`): which tests are protected, and what may change in
-    /// them.
-    pub fn brief_owned(&self, tracked: &[String], task_text: &str) -> String {
-        let strict = self.brief(tracked, task_text);
-        if strict.is_empty() {
-            return strict;
-        }
-        let rule = "## Tests you may update\n\nThe runs own this intake's tasks: an existing \
-                    protected test may change where your change makes its expectation obsolete \
-                    (a pinned query, a constructor's arguments, a fixture, an expected error the \
-                    accepted stages now define). Never delete or rename a protected test file, \
-                    remove a test or case, or weaken, skip or loosen an assertion: a test or case \
-                    name gone fails the attempt, and a reviewer reads every change to a protected \
-                    test against the accepted stages. Say in your summary, under `Tests updated`, \
-                    which tests changed and why.\n\n";
-        match strict.split_once("\n\n") {
-            Some((_, rest)) => match rest.split_once("\n\n") {
-                Some((_, after)) => format!("{rule}{after}"),
-                None => format!("{rule}{rest}"),
-            },
-            None => strict,
-        }
-    }
-
-    /// The prompt section telling the code agent, before it starts, which
-    /// tests it may not change: the rule, the task's exemptions, and the
-    /// protected files among `tracked` (the worktree's, at the start) near
-    /// the code `task_text` names — at most [`BRIEF_FILES`]. Empty when
-    /// nothing is protected.
+    /// The prompt section telling the code agent, before it starts, what
+    /// it may do to existing tests: the rule, the task's exemptions, and
+    /// the protected files among `tracked` (the worktree's, at the start)
+    /// near the code `task_text` names — at most [`BRIEF_FILES`]. Empty
+    /// when nothing is protected.
     pub fn brief(&self, tracked: &[String], task_text: &str) -> String {
         if self.protected.is_empty() {
             return String::new();
@@ -242,11 +219,15 @@ impl Guard {
                 .join(", ")
         };
         let mut out = String::from(
-            "## Tests you must not change\n\nWhen the suite passes, an existing protected test \
-             file that was modified, deleted or renamed makes the attempt a failure, and the \
-             attempt is lost. Adding new test files is fine. If an existing protected test has \
-             to change for this task, do not edit it: write a change request (see \"When the \
-             contract itself must change\") instead.\n\n",
+            "## Tests you may update\n\nAn existing protected test may change where your \
+             change makes its expectation obsolete (a pinned query, a constructor's arguments, \
+             a fixture, an expected error the accepted stages now define) — no change request \
+             is needed for that. Never delete or rename a protected test file, remove a test or \
+             case, or weaken, skip or loosen an assertion: a test or case name gone fails the \
+             attempt, and a reviewer reads every protected test left with fewer assertions \
+             against the accepted stages. A file the test command runs directly may not \
+             change at all. Adding new test files is fine. Say in your summary, under `Tests \
+             updated`, which tests changed and why.\n\n",
         );
         if !self.patterns.is_empty() {
             out.push_str(&format!(
@@ -261,7 +242,7 @@ impl Guard {
                 "; and "
             });
             out.push_str(&format!(
-                "{} (named by the test command)",
+                "{} (named by the test command: never changed)",
                 code(&self.command_files)
             ));
         }
@@ -435,16 +416,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_owned_brief_allows_updates_and_keeps_the_file_list() {
-        let dir = tempfile::tempdir().unwrap();
-        let g = Guard::new(None, "", &[], dir.path());
-        let b = g.brief_owned(&[], "");
-        assert!(b.starts_with("## Tests you may update\n\n"), "{b}");
-        assert!(!b.contains("must not change"), "{b}");
-        assert!(b.contains("Protected: files matching"), "{b}");
-    }
-
     fn defaults(test_command: &str, allowed: &[&str], dir: &Path) -> Guard {
         let allowed: Vec<String> = allowed.iter().map(|s| s.to_string()).collect();
         Guard::new(None, test_command, &allowed, dir)
@@ -551,12 +522,12 @@ mod tests {
         std::fs::write(dir.path().join("test.sh"), "").unwrap();
         let g = defaults("sh test.sh", &["tests/test_views.py"], dir.path());
         let b = g.brief(&tracked(), TASK);
-        assert!(b.starts_with("## Tests you must not change\n"), "{b}");
+        assert!(b.starts_with("## Tests you may update\n"), "{b}");
         assert!(b.contains("Adding new test files is fine"), "{b}");
-        assert!(b.contains("write a change request"), "{b}");
+        assert!(b.contains("no change request is needed"), "{b}");
         assert!(b.contains("files matching `tests/**`, `test/**`"), "{b}");
         assert!(
-            b.contains("; and `test.sh` (named by the test command)."),
+            b.contains("; and `test.sh` (named by the test command: never changed)."),
             "{b}"
         );
         assert!(

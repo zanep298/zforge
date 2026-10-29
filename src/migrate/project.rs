@@ -317,7 +317,7 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("execution:\n  # Code → verify"), "{out}");
-        assert!(out.contains("# budget_usd: 5.0"));
+        assert!(out.contains("# notify_command:"));
     }
 
     #[test]

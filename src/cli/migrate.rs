@@ -104,9 +104,7 @@ fn print_plan(root: &Path, plan: &Plan) {
         );
     }
     if plan.add_execution {
-        println!(
-            "  .zforge/config.yaml: add the execution block (set budget_usd before a handover)"
-        );
+        println!("  .zforge/config.yaml: add the execution block");
     }
     if plan.models {
         println!("  .zforge/models.yaml: remove the spec, testspec and plan phases");

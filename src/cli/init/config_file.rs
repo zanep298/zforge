@@ -25,13 +25,10 @@ use std::path::Path;
 pub(crate) const EXECUTION_BLOCK: &str = "execution:
   # Code → verify attempts per run.
   max_iterations: 3
-  # What each task may spend, in USD, across all its runs in a handover.
-  # `zforge readiness` refuses a handover until this is set.
-  # budget_usd: 5.0
   # Have an agent review passing work against its contract before it counts.
   # review: true
-  # Safety net for a hung agent call, in seconds; the budget should stop a
-  # working one first.
+  # Safety net for a hung agent call, in seconds. Cost is not limited:
+  # each call's cost is recorded and shown by `zforge run status`.
   # agent_timeout_secs: 3600
   # Limit on one run of the test command while verifying, in seconds.
   # test_timeout_secs: 300
@@ -44,6 +41,9 @@ pub(crate) const EXECUTION_BLOCK: &str = "execution:
   # Once your acceptance leaves an intake ready: hand it over and start the
   # run (run, the default), only hand it over (handover), or nothing (none).
   # after_accept: handover
+  # Run when a handover's loop ends, with ZFORGE_HANDOVER, ZFORGE_RESULT
+  # (verified, stopped, interrupted, error) and ZFORGE_SUMMARY set.
+  # notify_command: osascript -e \"display notification \\\"$ZFORGE_SUMMARY\\\" with title \\\"zforge\\\"\"
 ";
 
 /// The zforge that writes the config, recorded as `zforge.version` by every

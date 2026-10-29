@@ -81,9 +81,11 @@ fn answer(prompt: &str, cmd: &command::Command, outcome: &decide::Outcome, cwd: 
         prompt.trim(),
         if outcome.recorded {
             "Carry on from what was recorded. After a handover, a `running in the background` \
-             line means zforge started the run: follow it with `run_status` and report each \
-             task's verdict and cost — do not start it again; without that line, start it with \
-             `run_start`."
+             line means zforge started the run — do not start it again; without that line, \
+             start it with `run_start`. Then run `zforge run wait <HANDOVER> --timeout 86400` \
+             as a background shell command (Bash `run_in_background`) so you are told when it \
+             ends instead of polling, and when it does, report each task's verdict and cost \
+             from its output without being asked."
         } else {
             "Nothing was recorded: tell the user why, and what to fix."
         }

@@ -360,7 +360,7 @@ fn an_agent_starts_and_watches_a_run() {
     let started = json_result(&frames[0]);
     assert_eq!(started["run"], "RUN-001");
     assert_eq!(started["branch"], "zforge/TASK-001/RUN-001");
-    assert_eq!(started["budget_usd"], 1.0);
+    assert!(started.get("budget_usd").is_none(), "{started}");
 
     // Wait for the agent to be working, then look and stop it.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);

@@ -37,5 +37,4 @@
 
 ## Detail
 
-<!-- Optional. Shared interfaces between tasks, existing tests that must
-     change and which task's `tests_may_change` lists them. -->
+<!-- Optional. Shared interfaces between tasks. -->

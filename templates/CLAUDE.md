@@ -97,7 +97,8 @@ Reference docs outside the project (`knowledge.extra` in
 A run's agent gets its task contract as the prompt: goal, scope, acceptance
 criteria, the test command. Follow the contract, not this file's workflow:
 write the failing test first, make the smallest change that passes it, keep
-to the scope, and never change a protected test to make it pass. If the
+to the scope, and never weaken a test to make it pass — update one only where
+the change makes its expectation obsolete. If the
 contract cannot be met, write the change request the prompt names and stop.
 
 ---
@@ -178,6 +179,6 @@ change it with `zforge models set <phase> <model>`.
 - **Fit the codebase** — the project's conventions and the nearest existing code decide structure, naming and error handling; general checklists only fill gaps
 - **Generated code** — regenerate with the project's command; never hand-edit `DO NOT EDIT` files
 - **No scope creep** — work outside the contract's scope needs an amendment first
-- **Never weaken a test** — protected tests stay as they were; add new ones instead
+- **Never weaken a test** — no test or assertion removed; update an existing one only where the change makes its expectation obsolete
 - **No silent errors** — propagate errors explicitly; never swallow them
 - **Preserve public interfaces** — do not change signatures or error types unless the contract says so

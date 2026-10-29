@@ -597,10 +597,8 @@ pub fn handover(id: &str, tasks: &[String]) -> Result<()> {
         );
     }
     println!(
-        "  baseline {}, at most {} verifier iteration(s), budget ${:.2} per run",
-        config.knowledge.baseline,
-        config.execution.max_iterations,
-        config.execution.budget_usd.unwrap_or_default()
+        "  baseline {}, at most {} verifier iteration(s), cost not limited",
+        config.knowledge.baseline, config.execution.max_iterations,
     );
     println!("  delivery: {}", crate::intake::handover::DELIVERY);
     print!("Type `handover` to confirm: ");
@@ -650,10 +648,8 @@ fn accept_and_hand_over(
         );
     }
     println!(
-        "  baseline {}, at most {} verifier iteration(s), budget ${:.2} per run",
-        config.knowledge.baseline,
-        config.execution.max_iterations,
-        config.execution.budget_usd.unwrap_or_default()
+        "  baseline {}, at most {} verifier iteration(s), cost not limited",
+        config.knowledge.baseline, config.execution.max_iterations,
     );
     println!("  delivery: {}", crate::intake::handover::DELIVERY);
     print!("Type `handover` to accept and confirm: ");

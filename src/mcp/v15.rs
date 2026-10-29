@@ -385,8 +385,7 @@ fn onboard_review(args: &Value) -> Result<String> {
 }
 
 /// Start a run of a handed-over task in the background — or, without a
-/// task, the whole handover. The budget the user set in the handover is the
-/// cap; a run cannot raise it.
+/// task, the whole handover.
 fn run_start(args: &Value) -> Result<String> {
     let root = root()?;
     let handover = str_arg(args, "handover")?;
@@ -395,7 +394,7 @@ fn run_start(args: &Value) -> Result<String> {
         return Ok(serde_json::to_string_pretty(&json!({
             "handover": qualified,
             "worker_pid": pid,
-            "next": format!("poll run_status with run={qualified}"),
+            "next": format!("run `zforge run wait {qualified} --timeout 86400` as a background shell command so you are told when it ends, then report each task's verdict and cost; run_status shows progress meanwhile"),
         }))?);
     };
     let run = execute::create(&root, &handover, &task, None)?;
@@ -406,7 +405,6 @@ fn run_start(args: &Value) -> Result<String> {
         "worker_pid": pid,
         "branch": meta.branch,
         "worktree": meta.worktree,
-        "budget_usd": meta.budget_usd,
         "max_iterations": meta.max_iterations,
         "next": format!("poll run_status with run={}", run.id),
     }))?)

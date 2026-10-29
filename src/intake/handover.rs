@@ -71,7 +71,10 @@ pub struct Baseline {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Policy {
     pub max_iterations: u32,
-    pub budget_usd: f64,
+    /// What each task could spend, in handovers before zforge 1.6. Runs
+    /// are no longer limited by cost; kept so older manifests load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
 }
 
 fn dir(intake: &Intake) -> PathBuf {
@@ -312,7 +315,7 @@ fn write_manifest(
         },
         policy: Policy {
             max_iterations: config.execution.max_iterations,
-            budget_usd: config.execution.budget_usd.unwrap_or_default(),
+            budget_usd: None,
         },
         delivery: DELIVERY.into(),
     };

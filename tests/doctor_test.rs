@@ -467,7 +467,7 @@ fn run_health_is_reported() {
         worktree: env.project.join(".zforge/worktrees").join(id),
         branch: format!("zforge/TASK-001/{id}"),
         baseline_commit: "c".into(),
-        budget_usd: 1.0,
+        budget_usd: Some(1.0),
         max_iterations: 2,
         retry_of: None,
         start: None,

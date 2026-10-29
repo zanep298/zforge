@@ -298,7 +298,7 @@ mod tests {
             worktree: PathBuf::from("/w"),
             branch: "b".into(),
             baseline_commit: "base".into(),
-            budget_usd: 1.0,
+            budget_usd: Some(1.0),
             max_iterations: 1,
             retry_of: None,
             start: (!from.is_empty()).then(|| Start {

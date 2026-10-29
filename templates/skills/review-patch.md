@@ -16,7 +16,7 @@ suite is green, not that the contract is met; check both.
 
 - The task contract: Output, Constraints, Autonomy (what the
   implementer could decide), the acceptance criteria `AC-nn`, and
-  `tests_may_change` if the user allowed a test to change
+  the existing tests the change updated, and why
 - The Binding decisions of the accepted solution
 - The diff from the commit the task started from (`git diff <start>`) and
   `git status`; for a run that continues an earlier output, the whole
@@ -48,7 +48,8 @@ VERDICT: CHANGES
       build tag or skip marker)
 - [ ] Nothing changed outside the contract's Output and constraints
 - [ ] Every binding decision is kept; choices under Autonomy are the implementer's
-- [ ] No test was weakened, skipped or deleted (outside `tests_may_change`)
+- [ ] No test was weakened, skipped or deleted; an existing test changed only where
+      the change makes its expectation obsolete
 - [ ] No placeholder, dead code, debug output or silenced error in production paths
 - [ ] Structure, file layout, naming and error/response handling follow the
       project's conventions and the nearest existing code in the module

@@ -56,7 +56,7 @@ pub struct Contract {
     pub tests_may_change: Vec<String>,
     /// The task's own `review:`, overriding `execution.review`.
     pub review: Option<bool>,
-    /// The `## Tests you must not change` section (`guard::Guard::brief`),
+    /// The `## Tests you may update` section (`guard::Guard::brief`),
     /// set once the worktree exists; empty until then.
     pub protected_tests: String,
     /// Every file the manifest pins, verified.
@@ -438,20 +438,24 @@ impl Contract {
             .is_some_and(|f| lint::agent_owns_tasks(&f.text))
     }
 
-    /// The reviewer's section for a task the runs own: the stages are the
-    /// contract, and every protected test the pass changed is named.
+    /// The reviewer's section on ownership and tests: for a task the runs
+    /// own, the stages are the contract; every protected test the pass
+    /// changed is named, and those left with fewer assertions.
     fn ownership_block(&self, weakened: &super::guard::Weakened, changed: &[String]) -> String {
-        if !self.agent_owns_task() {
-            return String::new();
+        let mut out = String::new();
+        if self.agent_owns_task() {
+            out.push_str(
+                "\n## The runs own this task\n\nThe user settled the four stages only; the \
+                 task file below is the runs' own plan. Judge the work against the accepted \
+                 stages: a departure from the task's text that the coder names in its summary \
+                 is fine when every requirement, behavior row, binding decision and \"Must not \
+                 change\" still holds.\n",
+            );
         }
-        let mut out = String::from(
-            "\n## The runs own this task\n\nThe user settled the four stages only; the task \
-             file below is the runs' own plan. Judge the work against the accepted stages: a \
-             departure from the task's text that the coder names in its summary is fine when \
-             every requirement, behavior row, binding decision and \"Must not change\" still \
-             holds.\n",
-        );
         if !changed.is_empty() {
+            if out.is_empty() {
+                out.push_str("\n## Protected tests changed\n");
+            }
             out.push_str(
                 "\nThese protected tests were changed. Read each change (`git diff <start> -- \
                  <file>`): updating an expectation the change makes obsolete is fine; a removed \
@@ -543,7 +547,7 @@ impl Contract {
             .replace("{{task_id}}", &self.task)
             .replace("{{intake_id}}", &self.intake)
             .replace("{{handover_id}}", &self.manifest.id)
-            .replace("{{test_rule}}\n", test_rule(self.agent_owns_task()))
+            .replace("{{test_rule}}\n", test_rule())
             .replace("{{change_scope}}\n", change_scope(self.agent_owns_task()))
             .replace("{{change_request_path}}", change_request_path)
             .replace("{{verifier_feedback}}\n", &feedback)
@@ -666,22 +670,13 @@ impl Contract {
     }
 }
 
-/// The code prompt's rule on tests: protected tests untouchable, or — for
-/// a task the runs own — updatable as `guard::Guard::brief_owned` says.
-pub(crate) fn test_rule(owned: bool) -> &'static str {
-    if owned {
-        "- Meet every acceptance criterion. Do not delete or weaken a test, an\n  \
-         assertion or a criterion to make the suite pass. Adding tests is fine.\n  \
-         An existing protected test may be updated only as \"Tests you may\n  \
-         update\" says; a reviewer reads every such change.\n"
-    } else {
-        "- Meet every acceptance criterion. Do not delete or weaken a test, an\n  \
-         assertion or a criterion to make the suite pass. Existing test files are\n  \
-         checked when the suite passes: one that was changed, deleted or renamed\n  \
-         makes it a failure, unless the task's `tests_may_change` lists it. Adding\n  \
-         tests is fine. If an existing protected test must change,\n  \
-         write a change request rather than editing it.\n"
-    }
+/// The code prompt's rule on tests: an existing test may follow the
+/// change, as `guard::Guard::brief` says, but never lose a test.
+pub(crate) fn test_rule() -> &'static str {
+    "- Meet every acceptance criterion. Do not delete or weaken a test, an\n  \
+     assertion or a criterion to make the suite pass. Adding tests is fine.\n  \
+     Update an existing test only where your change makes its expectation\n  \
+     obsolete, as \"Tests you may update\" says — no change request for that.\n"
 }
 
 /// When the code agent writes a change request: anything the contract
@@ -989,7 +984,7 @@ pub(crate) mod tests {
         let mut c = load(&f.root, "HANDOVER-001", "TASK-001").unwrap();
         let p = c.prompt(None, "CR.md", &[], "cargo test", &empty);
         assert!(
-            !p.contains("Tests you must not change") && !p.contains("{{"),
+            !p.contains("## Tests you may update") && !p.contains("{{"),
             "{p}"
         );
 
@@ -997,7 +992,7 @@ pub(crate) mod tests {
         c.protected_tests = crate::run::guard::Guard::new(None, "cargo test", &[], &f.root)
             .brief(&tracked, &c.task_file().text);
         let p = c.prompt(None, "CR.md", &[], "cargo test", &empty);
-        let at = p.find("## Tests you must not change").expect("section");
+        let at = p.find("## Tests you may update").expect("section");
         assert!(at < p.find("## When the contract itself must change").unwrap());
         assert!(p.contains("- `internal/audit/writer_test.rs`"), "{p}");
     }

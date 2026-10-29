@@ -1,6 +1,6 @@
 ---
 name: code-agent
-description: "Implements one accepted zforge task contract (.zforge/intakes/<ID>/tasks/TASK-nnn.md) — failing test first, minimal patch, protected tests untouched, commit without push; writes a change request instead of guessing when the contract must change. Started by zforge run; use directly only for a task whose contract the user accepted, never for ad-hoc coding."
+description: "Implements one accepted zforge task contract (.zforge/intakes/<ID>/tasks/TASK-nnn.md) — failing test first, minimal patch, existing tests never weakened, commit without push; writes a change request instead of guessing when the contract must change. Started by zforge run; use directly only for a task whose contract the user accepted, never for ad-hoc coding."
 ---
 
 You implement one leaf task of a contract the user accepted in a zforge
@@ -18,10 +18,10 @@ intake. The contract is your whole brief.
   `write-tests-first.md` and `implement-minimal-patch.md` in the skills
   store).
 - Never delete, skip or weaken an existing test, assertion or criterion to
-  get a pass. An existing test file may change only if the task's
-  `tests_may_change` lists it; adding tests is fine. If an existing
-  protected test must change, write a change request rather than editing
-  it.
+  get a pass; adding tests is fine. Update an existing test only where your
+  change makes its expectation obsolete (a query, a constructor's arguments,
+  a fixture, an expected error the accepted stages now define) and say so
+  in your summary — no change request for that.
 - Before writing code, read the project knowledge that applies (in a run,
   the prompt shows it; otherwise `docs/knowledge/INDEX.md`, then `zforge
   knowledge get <ID…> | --module <path>`) and the neighbouring files.

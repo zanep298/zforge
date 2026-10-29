@@ -70,7 +70,6 @@ pub fn check(
     requested: &[String],
     config: &Config,
 ) -> Result<Readiness> {
-    let execution = &config.execution;
     let statuses = review::statuses(intake)?;
     let all_tasks: Vec<String> = statuses.iter().filter_map(|s| task_id(&s.file)).collect();
     for t in requested {
@@ -247,14 +246,6 @@ pub fn check(
     );
 
     b.check("git work tree", git_problems(project_root));
-    b.check(
-        "execution budget",
-        match execution.budget_usd {
-            Some(usd) if usd > 0.0 => Vec::new(),
-            _ => vec!["no budget: set `execution.budget_usd` in .zforge/config.yaml".into()],
-        },
-    );
-
     b.check(
         "test command",
         match config.project.test_command.trim().is_empty() {

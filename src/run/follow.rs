@@ -105,7 +105,8 @@ pub fn run_lines(run: &Option<Result<(String, u32)>>) -> Vec<String> {
     match run {
         None => Vec::new(),
         Some(Ok((h, pid))) => vec![format!(
-            "✓ {h} running in the background (worker {pid}); follow with `zforge run status {h}`"
+            "✓ {h} running in the background (worker {pid}); follow with `zforge run status {h}`, \
+             or `zforge run wait {h} --timeout 86400` to block until it ends"
         )],
         Some(Err(e)) => vec![format!("✗ run not started: {e:#}")],
     }

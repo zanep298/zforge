@@ -86,7 +86,7 @@ pub fn create(project_root: &Path, handover_id: &str, retry_of: Option<&str>) ->
         worktree: worktree::path_for(project_root, id),
         branch: branch_name(&h.intake, id),
         baseline_commit: h.manifest.baseline.commit.clone(),
-        budget_usd: 0.0,
+        budget_usd: None,
         max_iterations: 1,
         retry_of: retry_of.map(str::to_string),
         start: Some(Start {

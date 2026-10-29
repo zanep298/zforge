@@ -206,6 +206,29 @@ pub fn run_feature(project_root: &Path, handover_id: &str) -> Result<FeatureStat
     )?;
     let result = drive(project_root, &format!("{intake}/{id}"));
     let _ = std::fs::remove_file(dir.join(PID));
+    match &result {
+        Ok(f) => super::notify::send(
+            project_root,
+            &intake,
+            &id,
+            super::notify::result(f),
+            &super::notify::summary(f),
+        ),
+        Err(e) if e.is::<Interrupted>() => super::notify::send(
+            project_root,
+            &intake,
+            &id,
+            "interrupted",
+            &format!("{intake}/{id} interrupted"),
+        ),
+        Err(e) => super::notify::send(
+            project_root,
+            &intake,
+            &id,
+            "error",
+            &format!("{intake}/{id} stopped: {e:#}"),
+        ),
+    }
     result
 }
 

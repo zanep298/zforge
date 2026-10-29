@@ -162,6 +162,6 @@ at minimum `zforge status`, `zforge intake …`, `zforge readiness`,
 - **Fit the codebase** — the project's conventions and the nearest existing code decide structure, naming and error handling; general checklists only fill gaps
 - **Generated code** — regenerate with the project's command; never hand-edit `DO NOT EDIT` files
 - **No scope creep** — work outside the contract's scope needs an amendment first
-- **Never weaken a test** — protected tests stay as they were; add new ones instead
+- **Never weaken a test** — no test or assertion removed; update an existing one only where the change makes its expectation obsolete
 - **No silent errors** — propagate errors explicitly; never swallow them
 - **Preserve public interfaces** — do not change signatures or error types unless the contract says so

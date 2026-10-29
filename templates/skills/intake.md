@@ -90,10 +90,11 @@ per intake.
    Delivery, Amend the contract when.
    - `depends_on`: a task starts from its dependencies' verified code, so
      list what it builds on, not only what must come first.
-   - `tests_may_change: [path, …]` (optional frontmatter): existing test
-     files the task may modify. A run that passes only after changing any
-     other existing test is not counted. Add it only when the contract
-     means it, with exact paths, and say why under Constraints.
+   - Existing tests: a run may update a protected test whose expectation
+     its change makes obsolete (none removed; one left with fewer
+     assertions is reviewed), so a task never needs to list them.
+     `tests_may_change` (frontmatter) is no longer needed, and "Amend the
+     contract when" never lists a test that has to change.
    - With `tasks: agent` in 01-outcome's frontmatter (`zforge intake new
      <ID> --agent-tasks`), the runs own the task files: the user accepts
      the four stages only, `review --all` skips tasks, and the handover
@@ -150,8 +151,10 @@ By default the user reviews the whole intake once.
    by revising files (each goes through review again).
 8. By default (`execution.after_accept: run`) the acceptance that leaves
    the intake ready hands it over and starts its run: the hook says so
-   (`HANDOVER-nnn recorded`, `running in the background`). Follow it with
-   `run_status`; never start it again. When it says `not handed over yet`,
+   (`HANDOVER-nnn recorded`, `running in the background`). Start
+   `zforge run wait <HANDOVER> --timeout 86400` as a background shell
+   command so you are told when it ends, and report the result then
+   without being asked; never start the run again. When it says `not handed over yet`,
    fix what readiness lists. With `after_accept: handover|none`, ask the
    user to type `/handover` (or `zforge handover <ID>`) and start the run
    with `run_start` when no `running` line came back.
@@ -188,7 +191,6 @@ Changing an intake after a handover, or answering a change request: follow
 - [ ] Every acceptance criterion says how it is verified
 - [ ] Integration verification is a section of its own, with its commands in a
       fenced code block (or none, when `project.integration_command` applies)
-- [ ] `tests_may_change` appears only where the contract means it, with exact paths
 - [ ] Each stage opens with a Summary; no readability warning left unexplained
 - [ ] Diagrams are mermaid, one question each; no hand-drawn dependency graph
 - [ ] `brief.md` describes the files as they are now, in the user's language

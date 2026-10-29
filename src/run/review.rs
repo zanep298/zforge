@@ -7,8 +7,8 @@
 //! or `VERDICT: CHANGES`. Only an approval lets the run be verified. Asking
 //! for changes, giving no verdict, failing, or changing a file (a reviewer
 //! may only read) all count as not approved: the findings go back to the
-//! coding agent through a `verify_failed`, within the run's iterations and
-//! budget. A missing review is missing evidence, never a pass.
+//! coding agent through a `verify_failed`, within the run's iterations.
+//! A missing review is missing evidence, never a pass.
 
 use super::execute::{call_agent, Call};
 use super::record::RunEvent;
@@ -38,12 +38,9 @@ impl Verdict {
 pub(super) fn review(call: &Call, candidate: &str) -> Result<Verdict> {
     call.run.append(&RunEvent::ReviewStarted {
         at: Utc::now(),
-        allotted_usd: call.left_usd,
+        allotted_usd: None,
     })?;
-    eprintln!(
-        "{}: reviewing the passing work (up to ${:.2})",
-        call.run.id, call.left_usd
-    );
+    eprintln!("{}: reviewing the passing work", call.run.id);
     let called = call_agent(call)?;
     let (out, cost) = (&called.out, called.cost_usd);
     let mut verdict = if out.timed_out {
@@ -62,7 +59,7 @@ pub(super) fn review(call: &Call, candidate: &str) -> Result<Verdict> {
     call.run.append(&RunEvent::Reviewed {
         at: Utc::now(),
         approved: verdict.approved,
-        allotted_usd: call.left_usd,
+        allotted_usd: None,
         cost_usd: cost,
         findings: verdict.findings.clone(),
     })?;

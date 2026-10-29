@@ -1,7 +1,6 @@
 //! Executing one run (MOC-B TASK-004; REQ-004, REQ-005, REQ-006).
 //!
-//! [`create`] records a run for a handed-over task — refusing when the
-//! task's budget in that handover is used up — and [`execute`] carries it
+//! [`create`] records a run for a handed-over task and [`execute`] carries it
 //! out: worktree from where the task starts (the baseline, or its
 //! dependencies' outputs — `start`), then the v1 verifier loop
 //! (`orchestrator::verifier_loop::iterate`, flow `Contract`) with the agent
@@ -10,9 +9,9 @@
 //! Every step is an event in the run's log (`record`): each agent call with
 //! its cost and trace, each verification with the candidate it tested, and
 //! how the run ended. The agent is Claude (`claude` in the registry), run
-//! headless in the run's worktree, with `--max-budget-usd` set to what is
-//! left of the budget; an attempt whose cost is unknown counts its whole
-//! allotment as spent.
+//! headless in the run's worktree. Runs are not limited by cost: what each
+//! call reported is recorded, and an attempt whose cost is unknown adds
+//! nothing.
 
 use super::contract::{self, Contract};
 use super::record::{self, Run, RunEvent, RunKind, RunMeta, RunState, RunStatus, Start};
@@ -29,13 +28,8 @@ use std::path::{Path, PathBuf};
 
 /// The only runner for leaf tasks in Mốc B.
 pub const RUNNER: &str = "claude";
-/// Below this, no agent call is made: `--max-budget-usd` works in cents.
-const MIN_ALLOTMENT_USD: f64 = 0.01;
 /// Lines of test output handed back to the agent after a failed verification.
 const FEEDBACK_LINES: usize = 60;
-/// The result subtype Claude reports when `--max-budget-usd` stopped the
-/// agent.
-const BUDGET_EXHAUSTED: &str = "error_max_budget_usd";
 
 /// Why a run stopped before the verifier loop finished.
 #[derive(Debug)]
@@ -77,7 +71,7 @@ pub fn spent_before(project_root: &Path, intake: &str, handover: &str, task: &st
 
 /// Record a new run of `task` from handover `handover_id`. The contract is
 /// loaded and verified first, so a tampered snapshot or a dependency
-/// without a verified output creates nothing; so does a used-up budget.
+/// without a verified output creates nothing.
 pub fn create(
     project_root: &Path,
     handover_id: &str,
@@ -134,15 +128,6 @@ fn record_run(
     retry_of: Option<&str>,
     start: Option<Start>,
 ) -> Result<Run> {
-    let spent = spent_before(project_root, &c.intake, &c.manifest.id, task)?;
-    let left = c.manifest.policy.budget_usd - spent;
-    if left < MIN_ALLOTMENT_USD {
-        bail!(
-            "budget of {task} in {} is used up (${spent:.2} of ${:.2}); hand over again to continue",
-            c.manifest.id,
-            c.manifest.policy.budget_usd
-        );
-    }
     let baseline = c.manifest.baseline.commit.clone();
     // One run of a task at a time in a handover (MOC-C REQ-008).
     let _claim =
@@ -157,7 +142,7 @@ fn record_run(
         worktree: worktree::path_for(project_root, id),
         branch: worktree::branch_name(task, id),
         baseline_commit: baseline.clone(),
-        budget_usd: left,
+        budget_usd: None,
         max_iterations: c.manifest.policy.max_iterations.max(1),
         retry_of: retry_of.map(str::to_string),
         start: start.clone(),
@@ -244,11 +229,7 @@ fn prepare(project_root: &Path, meta: &RunMeta) -> Result<(Contract, Config, Age
     // protected test edited by mistake costs a whole attempt.
     let guard = guard_for(&config, &contract, &wt.path);
     let tracked = super::guard::tracked(&wt.path)?;
-    contract.protected_tests = if contract.agent_owns_task() {
-        guard.brief_owned(&tracked, &contract.task_file().text)
-    } else {
-        guard.brief(&tracked, &contract.task_file().text)
-    };
+    contract.protected_tests = guard.brief(&tracked, &contract.task_file().text);
     report_claude_config(
         &meta.id,
         &super::agent_env::bring_claude_config(project_root, &wt.path)?,
@@ -330,8 +311,6 @@ fn work(
     let guard = guard_for(config, contract, &work_dir);
     // The task's accepted `review:` wins over the project's setting.
     let review = contract.review.unwrap_or(config.execution.review);
-    // `tasks: agent`: protected tests may follow the change, reviewed.
-    let owned = contract.agent_owns_task();
     // What this task's agents get from the project's knowledge (ONBOARD
     // REQ-008): computed once, so the code and review prompts carry the
     // same selection (AC-04), and traced with what was actually included.
@@ -349,15 +328,6 @@ fn work(
 
     let code = |n: u32, prev: Option<&VerifyOutcome>| -> Result<()> {
         interrupted()?;
-        let state = run.state()?;
-        let left = meta.budget_usd - state.cost_usd;
-        if left < MIN_ALLOTMENT_USD {
-            return Err(Halt::Blocked(format!(
-                "budget: ${:.2} of ${:.2} used",
-                state.cost_usd, meta.budget_usd
-            ))
-            .into());
-        }
         let feedback = prev.map(|p| feedback_text(p, &last_output.borrow()));
         let prompt = contract.prompt(
             feedback.as_deref(),
@@ -366,11 +336,11 @@ fn work(
             &config.project.test_command,
             &knowledge,
         );
-        eprintln!("{}: attempt {n} (up to ${left:.2})", run.id);
+        eprintln!("{}: attempt {n}", run.id);
         run.append(&RunEvent::AttemptStarted {
             at: Utc::now(),
             n,
-            allotted_usd: left,
+            allotted_usd: None,
         })?;
         let called = call_agent(&Call {
             run,
@@ -381,7 +351,6 @@ fn work(
             phase: "code",
             attempt: n,
             prompt: &prompt,
-            left_usd: left,
             timeout_secs,
             knowledge_revisions: &knowledge_revisions,
             knowledge_items: &knowledge.items,
@@ -390,7 +359,7 @@ fn work(
             at: Utc::now(),
             n,
             exit_code: called.out.exit_code,
-            allotted_usd: left,
+            allotted_usd: None,
             cost_usd: called.cost_usd,
         })?;
         interrupted()?;
@@ -398,14 +367,6 @@ fn work(
         // change it. A change request ends the run; the user decides.
         if let Some(reason) = amendment_requested(&change_request, &meta.intake, &known) {
             return Err(Halt::Blocked(reason).into());
-        }
-        if called.budget_exhausted {
-            let used = run.state()?.cost_usd;
-            return Err(Halt::Blocked(format!(
-                "budget: ${used:.2} of ${:.2} used",
-                meta.budget_usd
-            ))
-            .into());
         }
         if called.out.timed_out {
             return Err(Halt::Failed(format!("agent timed out after {timeout_secs}s")).into());
@@ -456,14 +417,11 @@ fn work(
                 let changed = guard
                     .changed(&work_dir, &start)
                     .map_err(|e| Halt::Failed(format!("could not check the tests: {e:#}")))?;
-                let weakened = if owned {
-                    guard
-                        .weakened(&work_dir, &start, &changed)
-                        .map_err(|e| Halt::Failed(format!("could not check the tests: {e:#}")))?
-                } else {
-                    Default::default()
-                };
-                if owned && !weakened.removed.is_empty() {
+                // Protected tests may follow the change; none may be lost.
+                let weakened = guard
+                    .weakened(&work_dir, &start, &changed)
+                    .map_err(|e| Halt::Failed(format!("could not check the tests: {e:#}")))?;
+                if !weakened.removed.is_empty() {
                     return refused_pass(
                         run,
                         &last_output,
@@ -483,36 +441,9 @@ fn work(
                         ),
                     );
                 }
-                if !owned && !changed.is_empty() {
-                    return refused_pass(
-                        run,
-                        &last_output,
-                        outcome,
-                        candidate,
-                        changed
-                            .iter()
-                            .map(|p| format!("protected test changed: {p}"))
-                            .collect(),
-                        format!(
-                            "The tests passed, but these test files differ from where this task \
-                             started:\n{}\n\nRestore them. A task may not change existing tests \
-                             unless its contract lists them under `tests_may_change`; if the \
-                             contract has to change, write a change request instead.",
-                            bullets(&changed)
-                        ),
-                    );
-                }
-                // A changed protected test is always reviewed.
-                if review || (owned && !changed.is_empty()) {
-                    let state = run.state()?;
-                    let left = meta.budget_usd - state.cost_usd;
-                    if left < MIN_ALLOTMENT_USD {
-                        return Err(Halt::Blocked(format!(
-                            "budget: nothing left to review the passing work (${:.2} of ${:.2} used)",
-                            state.cost_usd, meta.budget_usd
-                        ))
-                        .into());
-                    }
+                // A protected test left with fewer assertions is always
+                // reviewed.
+                if review || !weakened.fewer_assertions.is_empty() {
                     let prompt = contract.review_prompt_with(
                         &start,
                         &config.project.test_command,
@@ -528,9 +459,8 @@ fn work(
                             base,
                             work_dir: &work_dir,
                             phase: "review",
-                            attempt: state.reviews + 1,
+                            attempt: run.state()?.reviews + 1,
                             prompt: &prompt,
-                            left_usd: left,
                             timeout_secs,
                             knowledge_revisions: &knowledge_revisions,
                             knowledge_items: &knowledge.items,
@@ -571,7 +501,7 @@ fn work(
                     commit: Some(commit),
                     tolerated: tolerance.tolerated,
                     known_passing: tolerance.known_passing,
-                    tests_changed: if owned { changed.clone() } else { Vec::new() },
+                    tests_changed: changed.clone(),
                 })?;
             }
             (true, None) => {
@@ -712,7 +642,6 @@ pub(super) struct Call<'a> {
     pub phase: &'a str,
     pub attempt: u32,
     pub prompt: &'a str,
-    pub left_usd: f64,
     pub timeout_secs: u64,
     /// The pinned knowledge files (and revisions) this call's prompt was
     /// drawn from, and the item IDs it actually included (ONBOARD
@@ -729,8 +658,6 @@ pub(super) struct Called {
     pub cost_usd: Option<f64>,
     /// The client's own account of an error result, if it gave one.
     pub error: Option<String>,
-    /// The client stopped the agent at `--max-budget-usd`.
-    pub budget_exhausted: bool,
 }
 
 impl Called {
@@ -746,7 +673,7 @@ impl Called {
 
 pub(super) fn call_agent(c: &Call) -> Result<Called> {
     let model = model_for(c.config, c.project_root, c.phase);
-    let (spec, named) = agent_spec(c.base, c.work_dir, c.left_usd, c.phase, model.as_deref());
+    let (spec, named) = agent_spec(c.base, c.work_dir, c.phase, model.as_deref());
     let out = spawn::spawn_agent_in(&spec, c.prompt, c.timeout_secs, c.work_dir)?;
     let trace = crate::trace::from_invocation(crate::trace::Invocation {
         task_id: &c.run.id,
@@ -775,7 +702,6 @@ pub(super) fn call_agent(c: &Call) -> Result<Called> {
     let result = trace.observed.as_ref().and_then(|o| o.result.as_ref());
     let cost_usd = result.and_then(|r| r.cost_usd);
     let error = result.and_then(|r| r.message.clone());
-    let budget_exhausted = result.is_some_and(|r| r.subtype == BUDGET_EXHAUSTED);
     if let Err(e) = crate::trace::log::append(&super::runs_dir(c.project_root), &trace) {
         eprintln!("warning: trace not recorded: {e:#}");
     }
@@ -783,17 +709,15 @@ pub(super) fn call_agent(c: &Call) -> Result<Called> {
         out,
         cost_usd,
         error,
-        budget_exhausted,
     })
 }
 
 /// Registered Claude spec, run headless in the worktree: permission bypass,
 /// the phase's named agent when the worktree has one, the phase's
-/// configured model, and the budget left.
+/// configured model.
 fn agent_spec(
     base: &AgentSpec,
     work_dir: &Path,
-    left_usd: f64,
     phase: &str,
     model: Option<&str>,
 ) -> (AgentSpec, NamedAgent) {
@@ -805,8 +729,6 @@ fn agent_spec(
     if let Some(model) = model {
         args.extend(model_args::model_args_for_agent(RUNNER, model));
     }
-    args.push("--max-budget-usd".into());
-    args.push(format!("{left_usd:.2}"));
     spec.args = args;
     (spec, named)
 }

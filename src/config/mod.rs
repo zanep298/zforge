@@ -118,27 +118,23 @@ fn default_draft_budget_usd() -> f64 {
 }
 
 /// v1.5 execution policy written into each handover manifest (workflow
-/// §6.3): the retry limit and the spend a run may not exceed. A missing
-/// budget is reported by readiness, never assumed.
+/// §6.3): the retry limit. Cost is recorded, never limited; a
+/// `budget_usd` left from zforge before 1.6 loads and is ignored.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ExecutionConfig {
     #[serde(default = "default_max_iterations")]
     pub max_iterations: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_usd: Option<f64>,
     /// Globs of test files a run may not change (`run::guard`); absent
     /// means the conventional locations, an empty list protects nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protected_tests: Option<Vec<String>>,
     /// Have an agent review a run's passing work against its contract
     /// before it is verified (`run::review`). Off by default: each review
-    /// is another agent call on the task's budget.
+    /// is another agent call.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review: bool,
-    /// Wall-clock limit on one agent call of a run. A safety net for a hung
-    /// agent: the budget (`--max-budget-usd`) is what should stop a working
-    /// one, because Claude then reports what it spent — a call zforge kills
-    /// counts its whole allotment.
+    /// Wall-clock limit on one agent call of a run: a safety net for a
+    /// hung agent, since cost is not limited.
     #[serde(default = "default_agent_timeout_secs")]
     pub agent_timeout_secs: u64,
     /// Wall-clock limit on one run of the test command while verifying a
@@ -171,6 +167,11 @@ pub struct ExecutionConfig {
     /// it over, or nothing. `run` also starts the run after `/handover`.
     #[serde(default)]
     pub after_accept: AfterAccept,
+    /// A shell command run when a handover's loop ends (`run::notify`),
+    /// with `ZFORGE_INTAKE`, `ZFORGE_HANDOVER`, `ZFORGE_RESULT` and
+    /// `ZFORGE_SUMMARY` set — e.g. a desktop notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_command: Option<String>,
 }
 
 /// `execution.after_accept`.
@@ -190,7 +191,6 @@ impl Default for ExecutionConfig {
     fn default() -> Self {
         Self {
             max_iterations: default_max_iterations(),
-            budget_usd: None,
             protected_tests: None,
             review: false,
             agent_timeout_secs: default_agent_timeout_secs(),
@@ -199,6 +199,7 @@ impl Default for ExecutionConfig {
             continue_from_previous: true,
             infra_patterns: Vec::new(),
             after_accept: AfterAccept::default(),
+            notify_command: None,
         }
     }
 }
@@ -590,7 +591,6 @@ mod tests {
         assert_eq!(cfg.project.language, "rust");
         assert_eq!(cfg.project.test_command, "cargo test");
         assert_eq!(cfg.execution.max_iterations, 3);
-        assert_eq!(cfg.execution.budget_usd, None);
         assert_eq!(cfg.execution.agent_timeout_secs, 3600);
         assert_eq!(cfg.execution.test_timeout_secs, 300);
         assert!(!cfg.execution.keep_worktrees);

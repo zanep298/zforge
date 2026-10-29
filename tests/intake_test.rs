@@ -328,7 +328,7 @@ fn a_fully_accepted_intake_is_ready_and_hands_over_what_was_accepted() {
     assert_eq!(m.tasks, ["TASK-001", "TASK-002"]);
     assert_eq!(m.baseline.branch, "main");
     assert_eq!(m.baseline.commit.len(), 40);
-    assert_eq!(m.policy.budget_usd, 2.5);
+    assert_eq!(m.policy.budget_usd, None);
     assert_eq!(m.files, pinned);
 
     // Accepting a new revision after readiness was shown: refused. (A leaf
@@ -390,10 +390,6 @@ fn readiness_names_each_reason_it_is_not_ready() {
     assert!(failing(&r)
         .join("\n")
         .contains("TASK-002 depends on TASK-001, which is outside the handover scope"));
-
-    std::fs::write(p.root.join(".zforge/config.yaml"), "project:\n  name: t\n").unwrap();
-    let (_, r) = p.readiness(&[]);
-    assert!(failing(&r).join("\n").contains("no budget"));
 }
 
 /// §9: the index comes from accepted revisions only, and keeps the

@@ -41,9 +41,10 @@ pub struct RunMeta {
     pub worktree: PathBuf,
     pub branch: String,
     pub baseline_commit: String,
-    /// Budget left for this run when it was created (the handover's budget
-    /// for the task, less what earlier runs of it spent).
-    pub budget_usd: f64,
+    /// Budget left for this run when it was created, by zforge before
+    /// 1.6. Runs are no longer limited by cost: kept so older runs load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
     pub max_iterations: u32,
     /// The run this one retries, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,22 +163,24 @@ pub enum RunEvent {
         at: DateTime<Utc>,
         pid: u32,
     },
-    /// An agent invocation is about to start with `allotted_usd` of budget.
-    /// Until its `attempt` event arrives the whole allotment counts as spent:
-    /// a run killed mid-call may have spent all of it.
+    /// An agent invocation is about to start. Runs before 1.6 had a budget
+    /// and recorded the `allotted_usd` it could spend: until its `attempt`
+    /// event arrives that allotment counts as spent.
     AttemptStarted {
         at: DateTime<Utc>,
         n: u32,
-        allotted_usd: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allotted_usd: Option<f64>,
     },
     /// One agent invocation finished. `cost_usd` is what the client
-    /// reported; when it reported nothing the whole `allotted_usd` counts as
-    /// spent (MOC-B 03-solution).
+    /// reported; when it reported nothing an older run's `allotted_usd`
+    /// counts as spent (MOC-B 03-solution), a newer one's cost is unknown.
     Attempt {
         at: DateTime<Utc>,
         n: u32,
         exit_code: i32,
-        allotted_usd: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allotted_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost_usd: Option<f64>,
     },
@@ -204,25 +207,26 @@ pub enum RunEvent {
         /// dropping these from the known list.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         known_passing: Vec<String>,
-        /// Protected tests this pass changed, allowed because the runs own
-        /// the intake's tasks (`tasks: agent`): none removed, and the
-        /// reviewer approved the change. Empty otherwise.
+        /// Protected tests this pass changed: none lost, and reviewed when
+        /// one was left with fewer assertions. Empty otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tests_changed: Vec<String>,
     },
-    /// A review of the passing work started with `allotted_usd` of budget
-    /// (`execution.review`). In flight like an attempt: killed mid-call, it
-    /// counts all of it.
+    /// A review of the passing work started (`execution.review`). In
+    /// flight like an attempt; an older run's `allotted_usd` counts until
+    /// it reports.
     ReviewStarted {
         at: DateTime<Utc>,
-        allotted_usd: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allotted_usd: Option<f64>,
     },
     /// The review finished. Not `approved` sends the run back to work with
     /// `findings`, through a `verify_failed`.
     Reviewed {
         at: DateTime<Utc>,
         approved: bool,
-        allotted_usd: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allotted_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -420,8 +424,8 @@ impl RunState {
                 if self.status != Running || self.in_flight_usd.is_some() {
                     return refuse();
                 }
-                next.in_flight_usd = Some(*allotted_usd);
-                next.cost_usd += allotted_usd;
+                next.in_flight_usd = Some(allotted_usd.unwrap_or(0.0));
+                next.cost_usd += allotted_usd.unwrap_or(0.0);
             }
             RunEvent::Attempt {
                 allotted_usd,
@@ -434,7 +438,7 @@ impl RunState {
                 // The in-flight allotment is replaced by what was reported.
                 next.cost_usd -= next.in_flight_usd.take().unwrap_or(0.0);
                 next.attempts += 1;
-                next.cost_usd += cost_usd.unwrap_or(*allotted_usd);
+                next.cost_usd += cost_usd.or(*allotted_usd).unwrap_or(0.0);
             }
             RunEvent::VerifyStarted { .. } => {
                 if self.status != Running {
@@ -446,8 +450,8 @@ impl RunState {
                 if self.status != Verifying || self.in_flight_usd.is_some() {
                     return refuse();
                 }
-                next.in_flight_usd = Some(*allotted_usd);
-                next.cost_usd += allotted_usd;
+                next.in_flight_usd = Some(allotted_usd.unwrap_or(0.0));
+                next.cost_usd += allotted_usd.unwrap_or(0.0);
             }
             RunEvent::Reviewed {
                 allotted_usd,
@@ -459,7 +463,7 @@ impl RunState {
                 }
                 next.cost_usd -= next.in_flight_usd.take().unwrap_or(0.0);
                 next.reviews += 1;
-                next.cost_usd += cost_usd.unwrap_or(*allotted_usd);
+                next.cost_usd += cost_usd.or(*allotted_usd).unwrap_or(0.0);
             }
             RunEvent::Verified {
                 candidate,
@@ -693,7 +697,7 @@ pub(crate) mod tests {
             worktree: PathBuf::from("/w"),
             branch: format!("zforge/TASK-002/{id}"),
             baseline_commit: "c".into(),
-            budget_usd: 3.0,
+            budget_usd: Some(3.0),
             max_iterations: 3,
             retry_of: None,
             start: None,
@@ -711,7 +715,7 @@ pub(crate) mod tests {
             at: now(),
             n,
             exit_code: 0,
-            allotted_usd: 1.0,
+            allotted_usd: Some(1.0),
             cost_usd: cost,
         }
     }
@@ -769,7 +773,7 @@ pub(crate) mod tests {
             .unwrap();
         let started = RunEvent::ReviewStarted {
             at: now(),
-            allotted_usd: 0.5,
+            allotted_usd: Some(0.5),
         };
         let in_flight = verifying.apply(&started).unwrap();
         assert_eq!(in_flight.cost_usd, 0.5);
@@ -779,7 +783,7 @@ pub(crate) mod tests {
             .apply(&RunEvent::Reviewed {
                 at: now(),
                 approved: false,
-                allotted_usd: 0.5,
+                allotted_usd: Some(0.5),
                 cost_usd: Some(0.1),
                 findings: vec!["a: b".into()],
             })
@@ -846,7 +850,7 @@ pub(crate) mod tests {
             .apply(&RunEvent::AttemptStarted {
                 at: now(),
                 n: 1,
-                allotted_usd: 2.5,
+                allotted_usd: Some(2.5),
             })
             .unwrap();
         assert_eq!((s.cost_usd, s.in_flight_usd), (2.5, Some(2.5)));
@@ -854,7 +858,7 @@ pub(crate) mod tests {
             s.apply(&RunEvent::AttemptStarted {
                 at: now(),
                 n: 2,
-                allotted_usd: 1.0
+                allotted_usd: Some(1.0)
             })
             .is_err(),
             "one attempt at a time"
@@ -865,7 +869,7 @@ pub(crate) mod tests {
                 at: now(),
                 n: 1,
                 exit_code: 0,
-                allotted_usd: 2.5,
+                allotted_usd: Some(2.5),
                 cost_usd: Some(0.2),
             })
             .unwrap();

@@ -259,12 +259,11 @@ fn start(root: &Path, run: &Run, background: bool) -> Result<()> {
             }
         ),
         None => eprintln!(
-            "{} {} — {} of {}, budget ${:.2}, at most {} verification(s)",
+            "{} {} — {} of {}, at most {} verification(s)",
             "▶".cyan(),
             run.id,
             meta.task,
             meta.handover,
-            meta.budget_usd,
             meta.max_iterations
         ),
     }

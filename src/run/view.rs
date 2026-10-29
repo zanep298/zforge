@@ -92,15 +92,28 @@ fn progress_detail(p: &Progress) -> String {
 }
 
 /// One line per event.
+/// " (up to $X)" for an older run that had an allotment.
+fn up_to(allotted: Option<f64>) -> String {
+    allotted
+        .map(|a| format!(" (up to ${a:.2})"))
+        .unwrap_or_default()
+}
+
+/// A call that reported no cost: an older run counted its allotment.
+fn cost_unknown(allotted: Option<f64>) -> String {
+    match allotted {
+        Some(a) => format!("cost unknown (counted ${a:.2})"),
+        None => "cost unknown".to_string(),
+    }
+}
+
 pub fn event_line(e: &RunEvent) -> String {
     let t = e.at().format("%H:%M:%S");
     match e {
         RunEvent::Started { pid, .. } => format!("{t} started (worker {pid})"),
         RunEvent::AttemptStarted {
             n, allotted_usd, ..
-        } => {
-            format!("{t} attempt {n} started (up to ${allotted_usd:.2})")
-        }
+        } => format!("{t} attempt {n} started{}", up_to(*allotted_usd)),
         RunEvent::Attempt {
             n,
             exit_code,
@@ -111,12 +124,12 @@ pub fn event_line(e: &RunEvent) -> String {
             "{t} attempt {n} finished, exit {exit_code}, {}",
             match cost_usd {
                 Some(c) => format!("${c:.2}"),
-                None => format!("cost unknown (counted ${allotted_usd:.2})"),
+                None => cost_unknown(*allotted_usd),
             }
         ),
         RunEvent::VerifyStarted { .. } => format!("{t} verifying"),
         RunEvent::ReviewStarted { allotted_usd, .. } => {
-            format!("{t} review started (up to ${allotted_usd:.2})")
+            format!("{t} review started{}", up_to(*allotted_usd))
         }
         RunEvent::Reviewed {
             approved,
@@ -133,7 +146,7 @@ pub fn event_line(e: &RunEvent) -> String {
             },
             match cost_usd {
                 Some(c) => format!("${c:.2}"),
-                None => format!("cost unknown (counted ${allotted_usd:.2})"),
+                None => cost_unknown(*allotted_usd),
             },
             if findings.is_empty() {
                 String::new()
@@ -254,8 +267,10 @@ pub fn summary(meta: &RunMeta, state: &RunState) -> String {
     );
     let _ = writeln!(
         out,
-        "  budget ${:.2}, spent ${:.2}{}; {} attempt(s), {} verification(s)",
-        meta.budget_usd,
+        "  {}spent ${:.2}{}; {} attempt(s), {} verification(s)",
+        meta.budget_usd
+            .map(|b| format!("budget ${b:.2}, "))
+            .unwrap_or_default(),
         state.cost_usd,
         state
             .in_flight_usd

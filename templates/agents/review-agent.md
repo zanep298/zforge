@@ -21,7 +21,8 @@ user accepted. You decide whether it meets the contract; you do not fix it.
     skipped by an env var, build tag or skip marker);
   - nothing outside the contract's Output and Constraints changed, and the
     Binding decisions are kept;
-  - no test was weakened, skipped or deleted outside `tests_may_change`;
+  - no test was weakened, skipped or deleted; an existing test changed only
+    where the change makes its expectation obsolete;
   - no placeholder, dead code or debug output in production paths;
   - generated files were regenerated with the project's command, not edited
     by hand;

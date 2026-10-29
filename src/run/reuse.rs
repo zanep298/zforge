@@ -184,7 +184,7 @@ pub fn record(
         worktree: worktree::path_for(project_root, id),
         branch: old.branch.clone(),
         baseline_commit: h.manifest.baseline.commit.clone(),
-        budget_usd: 0.0,
+        budget_usd: None,
         max_iterations: 0,
         retry_of: None,
         start: old.start.clone(),
@@ -231,7 +231,7 @@ mod tests {
                 },
                 policy: Policy {
                     max_iterations: 1,
-                    budget_usd: 1.0,
+                    budget_usd: Some(1.0),
                 },
                 delivery: String::new(),
             },
