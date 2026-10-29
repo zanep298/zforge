@@ -252,6 +252,16 @@ fn origin(project_root: &Path, src: &Intake, handover_id: Option<&str>) -> Resul
 
 /// A stage copy: the title renamed, and a note under it.
 fn stage_copy(text: &str, from: &str, new: &str, note: &str, rev: u32) -> String {
+    // Frontmatter (`profile:`, `tasks:`) stays first, as it must.
+    if let Some(end) = text
+        .strip_prefix("---\n")
+        .and_then(|r| r.find("\n---\n"))
+        .map(|i| i + "---\n".len() + "\n---\n".len())
+    {
+        let (fm, body) = text.split_at(end);
+        let body = body.trim_start_matches('\n');
+        return format!("{fm}\n{}", stage_copy(body, from, new, note, rev));
+    }
     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
     let renamed = first
         .strip_prefix(&format!("# {from} "))

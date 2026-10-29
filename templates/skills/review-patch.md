@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Decide whether a change meets its task contract — the one the user accepted —
+Decide whether a change meets its task contract — and the stages the user accepted —
 and say exactly what must change when it does not. Passing tests show the
 suite is green, not that the contract is met; check both.
 

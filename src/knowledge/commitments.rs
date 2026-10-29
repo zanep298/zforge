@@ -181,6 +181,16 @@ fn accepted_revisions(intake: &Intake, file: &str) -> Result<Vec<(u32, String, S
     Ok(out)
 }
 
+/// The text of a task's latest revision in force: accepted by the user,
+/// or pinned by a handover when the runs own it.
+fn task_in_force(intake: &Intake, file: &str) -> Result<Option<String>> {
+    let last = record::read(intake)?.into_iter().rev().find(|d| {
+        d.file == file && matches!(d.decision, DecisionKind::Accepted | DecisionKind::Pinned)
+    });
+    last.map(|d| record::read_snapshot(intake, file, d.revision))
+        .transpose()
+}
+
 /// The run that verified a task, and the tree it tested.
 #[derive(Debug, Clone)]
 pub struct VerifiedBy {
@@ -284,13 +294,13 @@ fn add_integration(
 }
 
 fn intake_entries(intake: &Intake, verified: &VerifiedTasks) -> Result<Vec<Entry>> {
-    // Tasks as accepted, and the manifests they were handed over in.
+    // Tasks as in force, and the manifests they were handed over in.
     let mut metas: BTreeMap<String, TaskMeta> = BTreeMap::new();
     for f in intake.files() {
         let Some(t) = f.strip_prefix("tasks/").and_then(|n| n.strip_suffix(".md")) else {
             continue;
         };
-        if let Some((_, _, text)) = accepted_revisions(intake, &f)?.pop() {
+        if let Some(text) = task_in_force(intake, &f)? {
             if let Ok(meta) = intake_lint::parse_task_meta(&text) {
                 metas.insert(t.to_string(), meta);
             }

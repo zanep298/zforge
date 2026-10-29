@@ -13,7 +13,7 @@ Work is agreed before it is built. zforge keeps the agreement in an **intake**
 worktree, so the user's checkout is never touched.
 
 ```
-intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → pack → [USER accepts all]
+intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → pack → [USER accepts 01–03; 04 + tasks are the runs']
           → readiness → [USER hands over] → run (code → verify, per task)
           → integration check → merge → knowledge index
 ```

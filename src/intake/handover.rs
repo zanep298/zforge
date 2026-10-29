@@ -153,11 +153,11 @@ pub fn create_as(
 /// accepts before handing over, shown to the user first.
 pub fn pending(intake: &Intake) -> Result<Vec<Pinned>> {
     let statuses = super::review::statuses(intake)?;
-    // An agent-owned task under review is pinned as it is, not accepted.
+    // A breakdown or task the runs own is pinned as it is, not accepted.
     let agent = intake.agent_owns_tasks();
     Ok(super::batch::under_review(intake)?
         .into_iter()
-        .filter(|f| !(agent && f.starts_with("tasks/")))
+        .filter(|f| !(agent && super::lint::run_owned(f)))
         .filter_map(|f| {
             let rev = statuses.iter().find(|s| s.file == f)?.in_review.clone()?;
             Some(Pinned {
@@ -169,7 +169,7 @@ pub fn pending(intake: &Intake) -> Result<Vec<Pinned>> {
         .collect())
 }
 
-/// The pins of the tasks the runs own (`tasks: agent`), as they are now:
+/// The pins of the breakdown and tasks the runs own, as they are now:
 /// shown with [`pending`] before [`accept_and_create_as`], which pins them
 /// without accepting them. Empty when the user owns the tasks.
 pub fn task_pins(intake: &Intake) -> Result<Vec<Pinned>> {
@@ -178,7 +178,7 @@ pub fn task_pins(intake: &Intake) -> Result<Vec<Pinned>> {
     }
     let mut out = Vec::new();
     for s in super::review::statuses(intake)? {
-        if !s.file.starts_with("tasks/") {
+        if !super::lint::run_owned(&s.file) {
             continue;
         }
         if let Ok(text) = std::fs::read_to_string(intake.dir.join(&s.file)) {
@@ -331,13 +331,13 @@ fn write_manifest(
 }
 
 /// Record each pinned task revision the user never accepted — an
-/// agent-owned task (`tasks: agent`), pinned as it is — as `pinned` by
+/// breakdown or task the runs own, pinned as it is — as `pinned` by
 /// `handover`, writing its snapshot when it is a new revision. With the
 /// lock held; the text must still be what readiness pinned.
 fn pin_agent_tasks(intake: &Intake, files: &[Pinned], handover: &str, who: &Decider) -> Result<()> {
     use super::record::{Decision, DecisionKind};
     let log = super::record::read(intake)?;
-    for p in files.iter().filter(|p| p.file.starts_with("tasks/")) {
+    for p in files.iter().filter(|p| super::lint::run_owned(&p.file)) {
         let in_force = log.iter().any(|d| {
             d.file == p.file
                 && d.revision == p.revision
@@ -369,7 +369,7 @@ fn pin_agent_tasks(intake: &Intake, files: &[Pinned], handover: &str, who: &Deci
                 channel: who.channel.into(),
                 by: who.by.clone(),
                 session: who.session.clone(),
-                note: format!("pinned by {handover} (tasks: agent)"),
+                note: format!("pinned by {handover} (owned by the runs)"),
             },
         )?;
     }
@@ -467,7 +467,7 @@ mod tests {
              ## Amend the contract when\nNever.\n\n## Open questions\n",
         )
         .unwrap();
-        for f in i.files() {
+        for f in i.user_files() {
             review::review(&i, &f).unwrap();
             review::accept(&i, &f, None).unwrap();
         }

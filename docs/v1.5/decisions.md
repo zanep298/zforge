@@ -126,10 +126,12 @@ manifest. Hàng review đổi sau khi hiện → không ghi gì. Một file bị
 readiness hỏng → không handover; các file đã chốt vẫn giữ, như `/accept all`.
 Vẫn chỉ hai kênh của D1.
 
-**`tasks: agent`.** Frontmatter của 01-outcome (`intake new --agent-tasks`);
-người dùng chốt 01 nên chính họ chọn chế độ. Khi đó:
-- task không review, không chốt, không stale; readiness lint nội dung hiện tại,
-  handover ghim nguyên văn (snapshot + quyết định `pinned`, không phải `accepted`);
+**Run sở hữu 04 và task (mặc định từ 29/10/2026).** Người dùng chỉ chốt 01, 02,
+03; `tasks: user` trong frontmatter của 01-outcome giữ 04 và task cho người
+dùng như cũ (người dùng chốt 01 nên chính họ chọn chế độ). Mặc định:
+- 04-breakdown và task không review, không chốt (`intake accept` từ chối), không
+  stale; readiness lint nội dung hiện tại, handover ghim nguyên văn (snapshot +
+  quyết định `pinned`, không phải `accepted`);
 - run được sửa test được bảo vệ khi thay đổi làm kỳ vọng cũ lỗi thời, nhưng mất
   file, đổi tên file, hay mất tên test/case (`guard::Guard::weakened`) vẫn là
   thất bại; mỗi thay đổi như vậy bắt buộc qua reviewer (dù `review` tắt), đối
@@ -147,7 +149,7 @@ chốt hết mà readiness hỏng thì báo từng mục.
 
 **Cái giá.** Model được tự điều chỉnh contract cấp task mà không ai duyệt trước;
 kiểm "mất test" là heuristic theo tên (Go, Rust, Python, JS/TS/Dart), còn lại dựa
-vào reviewer. Chế độ mặc định không đổi: không có `tasks: agent` thì như cũ.
+vào reviewer. `tasks: user` thì như cũ.
 
 ---
 

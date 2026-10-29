@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use zforge::intake::record::Decider;
 
-const OUTCOME: &str = "# F-1 — Outcome\n\n## Vấn đề\nCần lọc.\n\n## Yêu cầu\n\n- REQ-001: lọc theo trạng thái\n\n## Câu hỏi còn mở\n\n- [ ] trạng thái archived có tính không?\n";
+const OUTCOME: &str = "---\ntasks: user\n---\n# F-1 — Outcome\n\n## Vấn đề\nCần lọc.\n\n## Yêu cầu\n\n- REQ-001: lọc theo trạng thái\n\n## Câu hỏi còn mở\n\n- [ ] trạng thái archived có tính không?\n";
 
 struct Project {
     _dir: tempfile::TempDir,
@@ -551,7 +551,7 @@ fn amend_starts_a_new_intake_from_the_accepted_revisions() {
     let g = p.root.join(".zforge/intakes/G-1");
     let copy = std::fs::read_to_string(g.join("01-outcome.md")).unwrap();
     assert!(
-        copy.starts_with("# G-1 — Outcome\n\n<!-- amends: F-1."),
+        copy.starts_with("---\ntasks: user\n---\n\n# G-1 — Outcome\n\n<!-- amends: F-1."),
         "{copy}"
     );
     assert!(copy.contains("- REQ-001: lọc theo trạng thái") && !copy.contains("DRAFT"));
@@ -688,8 +688,8 @@ fn a_fixup_amend_is_short_and_goes_through_the_whole_flow() {
     assert_eq!(
         pack.matches("Standard text for a fixup intake — nothing of its own to decide.")
             .count(),
-        3,
-        "untouched 02/03/04 take one line each: {pack}"
+        2,
+        "untouched 02/03 take one line each (04 is the runs'): {pack}"
     );
     let decided =
         zforge::intake::batch::accept_all(&i, &i.files(), &Decider::terminal(None)).unwrap();
@@ -871,7 +871,7 @@ fn a_tiny_intake_has_one_task_and_goes_through_the_whole_flow() {
     assert_eq!(
         pack.matches("Standard text for a tiny intake — nothing of its own to decide.")
             .count(),
-        3,
+        2,
         "{pack}"
     );
     assert!(pack.contains("The filter ignores case."), "{pack}");
@@ -887,7 +887,7 @@ fn a_tiny_intake_has_one_task_and_goes_through_the_whole_flow() {
     let pack = p.ok(&["intake", "pack", "T-1"]);
     assert_eq!(
         pack.matches("Standard text for a tiny intake").count(),
-        2,
+        1,
         "{pack}"
     );
     let solution_part = pack.split("### 03-solution.md").nth(1).unwrap();

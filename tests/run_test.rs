@@ -1561,10 +1561,8 @@ fn a_changed_requirement_reruns_only_its_task_from_its_earlier_output() {
         .unwrap()
         .into_iter()
         .collect();
-    assert_eq!(
-        stale,
-        ["02-behavior.md", "04-breakdown.md", "tasks/TASK-002.md"]
-    );
+    // The breakdown and tasks are the runs': pinned afresh, never stale.
+    assert_eq!(stale, ["02-behavior.md"]);
     p.hand_over_again();
     let before = p.agent_calls();
 

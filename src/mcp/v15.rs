@@ -93,9 +93,6 @@ fn intake_new(args: &Value) -> Result<String> {
     let flag = |k: &str| args.get(k).and_then(Value::as_bool).unwrap_or(false);
     let profile = review::NewProfile::from_flags(flag("small"), flag("tiny"))?;
     let i = review::create_profile(&root()?, &id, profile)?;
-    if flag("agent_tasks") {
-        review::set_agent_tasks(&i)?;
-    }
     let next = if profile == review::NewProfile::Tiny {
         format!(
             "draft 01-outcome.md and tasks/{}.md (02/03/04 are standard text: leave them unless the task cannot hold something)",
@@ -484,7 +481,6 @@ pub fn definitions() -> Vec<Value> {
                 "intake_id": { "type": "string", "description": "e.g. FEATURE-001" },
                 "small": { "type": "boolean", "description": "Small profile: compact 02-behavior and 03-solution, for at most two tasks in one module with no new interface" },
                 "tiny": { "type": "boolean", "description": "Tiny profile: one task (TASK-001, created with the intake) in one module with no new interface; 02/03/04 are standard text pointing at it — its acceptance criteria are the behavior, its Constraints the binding decisions. Not with small" },
-                "agent_tasks": { "type": "boolean", "description": "The runs own the task files (`tasks: agent` in 01-outcome): the user accepts the four stages only, tasks are pinned by the handover as they are, and a run may update protected tests its change makes obsolete (none removed, every change reviewed). Use when the user wants to settle outcome, behavior, solution and breakdown only" }
             }, "required": ["intake_id"] }
         }),
         json!({

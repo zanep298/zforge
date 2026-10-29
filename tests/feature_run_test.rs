@@ -352,7 +352,7 @@ fn status_follows_the_feature() {
             .as_object()
             .unwrap()
             .values()
-            .all(|v| v == "accepted"),
+            .all(|v| v == "accepted" || v == "owned by runs"),
         "{i}"
     );
     assert_eq!(i["handovers"][0]["tasks"]["TASK-001"], "ready");

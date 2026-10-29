@@ -235,10 +235,10 @@ pub(crate) fn intake_ids(project_root: &Path) -> Vec<String> {
 
 fn intake_status(project_root: &Path, intake: &Intake) -> Result<IntakeStatus> {
     let mut docs = review::statuses(intake)?;
-    // Tasks the runs own (`tasks: agent`) wait on no decision of the user's.
+    // The breakdown and tasks the runs own wait on no decision of the user's.
     let agent_tasks: Vec<String> = if intake.agent_owns_tasks() {
         docs.iter()
-            .filter(|d| d.file.starts_with("tasks/"))
+            .filter(|d| crate::intake::lint::run_owned(&d.file))
             .map(|d| d.file.clone())
             .collect()
     } else {

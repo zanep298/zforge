@@ -94,7 +94,8 @@ pub fn check(
     let mut problems = Vec::new();
     let in_handover =
         |file: &str| STAGES.contains(&file) || task_id(file).is_some_and(|t| scope.contains(&t));
-    // `tasks: agent` in the accepted outcome: each task is pinned as it is
+    // The runs own the breakdown and tasks (the default; `tasks: user` in
+    // the accepted outcome keeps them with the user): each is pinned as it is
     // now, without review or acceptance (`agent_pin`).
     let agent = statuses
         .iter()
@@ -104,7 +105,7 @@ pub fn check(
         .transpose()?
         .is_some_and(|t| lint::agent_owns_tasks(&t));
     for s in &statuses {
-        if agent && task_id(&s.file).is_some() {
+        if agent && lint::run_owned(&s.file) {
             match std::fs::read_to_string(intake.dir.join(&s.file)) {
                 Ok(text) => {
                     if in_handover(&s.file) {
@@ -437,7 +438,7 @@ pub fn stale_reasons(intake: &Intake) -> Result<BTreeMap<String, Vec<String>>> {
     let agent = intake.agent_owns_tasks();
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (file, why) in accepted_before_upstream(intake, &pinned, &metas, &texts)? {
-        if agent && task_id(&file).is_some() {
+        if agent && lint::run_owned(&file) {
             continue;
         }
         out.entry(file).or_default().push(why);
@@ -445,7 +446,7 @@ pub fn stale_reasons(intake: &Intake) -> Result<BTreeMap<String, Vec<String>>> {
     Ok(out)
 }
 
-/// The pin of an agent-owned task (`tasks: agent`) at its current `text`:
+/// The pin of a breakdown or task the runs own at its current `text`:
 /// the revision already holding exactly that text (in force or under
 /// review), else the next one, which the handover writes
 /// (`handover::write_manifest`).
@@ -738,7 +739,7 @@ mod tests {
         let i = crate::intake::review::create(root, "F").unwrap();
         std::fs::write(
             i.dir.join("01-outcome.md"),
-            "# F — Outcome\n\n## Requirements\n\n- REQ-001: does a thing\n\n## Open questions\n",
+            "---\ntasks: user\n---\n# F — Outcome\n\n## Requirements\n\n- REQ-001: does a thing\n\n## Open questions\n",
         )
         .unwrap();
         std::fs::write(
@@ -940,7 +941,8 @@ mod tests {
 
     // ─── D6 item by item (amended 12/10/2026) ───────────────────────────
 
-    const OUTCOME_ITEMS: &str = "# F — Outcome\n\n## Summary\nAdd and sub.\n\n## Requirements\n\n\
+    const OUTCOME_ITEMS: &str =
+        "---\ntasks: user\n---\n# F — Outcome\n\n## Summary\nAdd and sub.\n\n## Requirements\n\n\
         - REQ-001: add returns the sum\n  - negative numbers too\n\
         - REQ-002: sub returns the difference\n\n## Must not change\n\n- the CLI flags\n\n\
         ## Out of scope\n\n- floats\n\n## Open questions\n";

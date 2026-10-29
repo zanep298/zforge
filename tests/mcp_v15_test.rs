@@ -311,13 +311,8 @@ fn an_agent_sends_the_whole_intake_and_shows_the_pack() {
         .collect();
     assert_eq!(
         sent,
-        [
-            "01-outcome.md",
-            "02-behavior.md",
-            "03-solution.md",
-            "04-breakdown.md",
-            "tasks/TASK-001.md"
-        ]
+        ["01-outcome.md", "02-behavior.md", "03-solution.md",],
+        "the breakdown and tasks are the runs'"
     );
     assert!(review["next"].as_str().unwrap().contains("/accept F all"));
 
@@ -433,7 +428,7 @@ fn hand_over(root: &Path) {
          ## Acceptance và kiểm chứng\n- AC-01: test pass\n## Bàn giao\nLocal.\n## Cần amendment khi\nĐổi shape.\n## Câu hỏi còn mở\n",
     )
     .unwrap();
-    for f in i.files() {
+    for f in i.user_files() {
         review::review(&i, &f).unwrap();
         review::accept(&i, &f, None).unwrap();
     }

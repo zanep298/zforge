@@ -69,7 +69,7 @@ impl Project {
         for (f, text) in files {
             std::fs::write(i.dir.join(f), text).unwrap();
         }
-        for f in i.files() {
+        for f in i.user_files() {
             review::review(&i, &f).unwrap();
             review::accept(&i, &f, None).unwrap();
         }
@@ -170,7 +170,7 @@ impl Project {
         for (id, deps) in tasks {
             std::fs::write(d.join(format!("tasks/{id}.md")), task(id, deps)).unwrap();
         }
-        for f in i.files() {
+        for f in i.user_files() {
             review::review(&i, &f).unwrap();
             review::accept(&i, &f, None).unwrap();
         }
@@ -189,8 +189,11 @@ impl Project {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains(from), "{file} has no {from:?}");
         std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
-        review::review(&i, file).unwrap();
-        review::accept(&i, file, None).unwrap();
+        // What the runs own is pinned by the next handover as it is.
+        if i.user_files().iter().any(|f| f == file) {
+            review::review(&i, file).unwrap();
+            review::accept(&i, file, None).unwrap();
+        }
     }
 
     /// Hand every task over again: the next `HANDOVER-nnn`. Files that

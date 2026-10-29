@@ -87,7 +87,10 @@ impl Project {
         let files = [
             (
                 "01-outcome.md",
-                "# F\n\n## Requirements\n\n- REQ-001: add returns the sum\n\n## Open questions\n",
+                // The user owns the tasks here, so the hook's handling of
+                // task files is exercised; `owned_breakdown_and_tasks_…`
+                // checks the default.
+                "---\ntasks: user\n---\n# F\n\n## Requirements\n\n- REQ-001: add returns the sum\n\n## Open questions\n",
             ),
             (
                 "02-behavior.md",
@@ -536,4 +539,37 @@ fn outside_a_project_the_decision_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let v = hook(dir.path(), dir.path(), "/accept all").unwrap();
     assert!(user_sees(&v).contains("not in a zforge project"), "{v}");
+}
+
+/// By default the runs own the breakdown and tasks: `/accept all` records
+/// 01–03 only, and `/handover` pins the breakdown and tasks as they are.
+#[test]
+fn owned_breakdown_and_tasks_are_pinned_not_accepted() {
+    let p = Project::new();
+    let outcome = p.dir("F").join("01-outcome.md");
+    let text = std::fs::read_to_string(&outcome).unwrap();
+    std::fs::write(&outcome, text.replace("---\ntasks: user\n---\n", "")).unwrap();
+    p.zforge(&["intake", "review", "F", "--all"]);
+
+    let v = p.say("/accept all").unwrap();
+    assert!(!user_sees(&v).contains('✗'), "{v}");
+    for f in ["01-outcome.md", "02-behavior.md", "03-solution.md"] {
+        assert_eq!(p.state("F", f), "accepted", "{f}");
+    }
+    let accepted: Vec<Value> = p
+        .decisions("F")
+        .into_iter()
+        .filter(|d| d["decision"] == "accepted")
+        .collect();
+    assert_eq!(accepted.len(), 3, "{accepted:?}");
+
+    let v = p.say("/handover").unwrap();
+    assert!(user_sees(&v).contains("HANDOVER-001"), "{v}");
+    let pinned: Vec<String> = p
+        .decisions("F")
+        .into_iter()
+        .filter(|d| d["decision"] == "pinned")
+        .map(|d| d["file"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(pinned, ["04-breakdown.md", "tasks/TASK-001.md"]);
 }

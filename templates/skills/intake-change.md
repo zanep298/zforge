@@ -40,6 +40,7 @@ table) — a stage that is not is compared whole.
   02-behavior and 03-solution say "As accepted in <ID> (revision n),
   except:" with one bullet per change (or `- No other change.`);
   04-breakdown has one task, `TASK-001`, and runs the project's test
-  command; write `tasks/TASK-001.md` from its stub. All four stages are
-  still reviewed, accepted and pinned. Use the full amend when the change
-  reshapes behavior or needs several tasks.
+  command; write `tasks/TASK-001.md` from its stub. 01–03 are still
+  reviewed and accepted; the breakdown and task are pinned as they are.
+  Use the full amend when the change reshapes behavior or needs several
+  tasks.

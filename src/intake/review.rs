@@ -106,14 +106,6 @@ pub fn create_profile(project_root: &Path, id: &str, profile: NewProfile) -> Res
     Ok(intake)
 }
 
-/// Mark a new intake's 01-outcome `tasks: agent` (`intake new
-/// --agent-tasks`): the user settles the stages, the runs own the tasks.
-pub fn set_agent_tasks(intake: &Intake) -> Result<()> {
-    let path = intake.dir.join(lint::OUTCOME);
-    let text = std::fs::read_to_string(&path)?;
-    crate::fs::write_atomic(&path, lint::with_agent_tasks(&text).as_bytes())
-}
-
 /// A hint for an intake of the full profile with exactly one task: the
 /// tiny profile would spare the user 02/03/04 that restate it. Never an
 /// error — the full profile stays valid.

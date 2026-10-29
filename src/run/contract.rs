@@ -429,7 +429,7 @@ fn command_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
 }
 
 impl Contract {
-    /// Whether the runs own this intake's tasks: `tasks: agent` in the
+    /// Whether the runs own this intake's tasks: no `tasks: user` in the
     /// pinned 01-outcome (`lint::agent_owns_tasks`).
     pub fn agent_owns_task(&self) -> bool {
         self.files
@@ -445,17 +445,15 @@ impl Contract {
         let mut out = String::new();
         if self.agent_owns_task() {
             out.push_str(
-                "\n## The runs own this task\n\nThe user settled the four stages only; the \
-                 task file below is the runs' own plan. Judge the work against the accepted \
-                 stages: a departure from the task's text that the coder names in its summary \
+                "\n## The runs own this task\n\nThe user settled 01-outcome, 02-behavior and \
+                 03-solution; the breakdown and the task file below are the runs' own plan. \
+                 Judge the work against the accepted stages: a departure from the task's text that the coder names in its summary \
                  is fine when every requirement, behavior row, binding decision and \"Must not \
                  change\" still holds.\n",
             );
         }
         if !changed.is_empty() {
-            if out.is_empty() {
-                out.push_str("\n## Protected tests changed\n");
-            }
+            out.push_str("\n## Protected tests changed\n");
             out.push_str(
                 "\nThese protected tests were changed. Read each change (`git diff <start> -- \
                  <file>`): updating an expectation the change makes obsolete is fine; a removed \
@@ -574,7 +572,7 @@ impl Contract {
         self.review_prompt_with(start, test_command, knowledge, &Default::default(), &[])
     }
 
-    /// [`Contract::review_prompt`] for a task the runs own (`tasks: agent`):
+    /// [`Contract::review_prompt`] for a task the runs own (the default):
     /// `changed` the protected tests the pass changed, `weakened` what
     /// `guard::Guard::weakened` found short of a failure.
     pub fn review_prompt_with(
@@ -683,7 +681,8 @@ pub(crate) fn test_rule() -> &'static str {
 /// fixes, or — for a task the runs own — only what the stages fix.
 fn change_scope(owned: bool) -> &'static str {
     if owned {
-        "The runs own this task file; the user settled only the four stages. Where\n\
+        "The runs own this task file and the breakdown; the user settled\n\
+         01-outcome, 02-behavior and 03-solution. Where\n\
          the task's own text — its output, acceptance criteria, constraints or\n\
          `tests_may_change` — does not fit what the stages require, follow the\n\
          stages and say what you did differently in your summary, under `Task\n\
@@ -781,7 +780,7 @@ pub(crate) mod tests {
         std::fs::write(d.join("04-breakdown.md"), BREAKDOWN).unwrap();
         std::fs::write(d.join("tasks/TASK-001.md"), task("TASK-001", "")).unwrap();
         std::fs::write(d.join("tasks/TASK-002.md"), task("TASK-002", "TASK-001")).unwrap();
-        for f in intake.files() {
+        for f in intake.user_files() {
             review::review(&intake, &f).unwrap();
             review::accept(&intake, &f, None).unwrap();
         }
@@ -1035,7 +1034,7 @@ pub(crate) mod tests {
                 && p.contains("### 04-breakdown.md (revision 1)")
         );
         assert!(!p.contains("### tasks/"), "other tasks are not context");
-        assert!(p.contains("to `CR.md`"));
+        assert!(p.contains("change request to\n`CR.md`"), "{p}");
         assert!(p.contains("Verification runs `cargo test` in this directory"));
         assert!(!p.contains("Verifier feedback") && !p.contains("{{"));
 

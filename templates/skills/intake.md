@@ -32,8 +32,8 @@ Constraints the binding decisions — so put both there; leave the standard
 text alone and the pack shows it as one line. A second task does not fit:
 change `profile:` to `small` and write 02/03/04 of their own.
 Small: 02-behavior is one table and 03-solution only its binding decisions,
-with no summary. In every profile all five kinds of file still exist and are
-reviewed, accepted and pinned.
+with no summary. In every profile all five kinds of file still exist; 01–03
+are reviewed and accepted, and every file is pinned by the handover.
 
 ## Required Inputs
 
@@ -95,13 +95,15 @@ per intake.
      assertions is reviewed), so a task never needs to list them.
      `tests_may_change` (frontmatter) is no longer needed, and "Amend the
      contract when" never lists a test that has to change.
-   - With `tasks: agent` in 01-outcome's frontmatter (`zforge intake new
-     <ID> --agent-tasks`), the runs own the task files: the user accepts
-     the four stages only, `review --all` skips tasks, and the handover
-     pins each task as it is. A run may then update a protected test its
-     change makes obsolete (none removed, every change reviewed), so
-     `tests_may_change` is rarely needed; keep tasks lint-clean and in
-     line with the stages, and edit them freely between handovers.
+   - The runs own 04-breakdown and the task files: the user accepts
+     01-outcome, 02-behavior and 03-solution only, `review --all` skips
+     the breakdown and tasks, and the handover pins each as it is. A run
+     follows the stages where its task does not fit them and may add
+     tasks the outcome needs (see "Tasks added by a run"). Keep the
+     breakdown and tasks lint-clean and in line with the stages, and edit
+     them freely between handovers. `tasks: user` in 01-outcome's
+     frontmatter keeps them with the user: reviewed and accepted like the
+     stages.
    - `review: true|false` (optional frontmatter): overrides the project's
      `execution.review` for this task. Set `review: true` on risky tasks
      (security, money, data migration, a subtle invariant) so a second
