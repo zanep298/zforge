@@ -64,9 +64,12 @@ const CONFIG_TEMPLATE: &str = r#"zforge:
 project:
   name: ""
   language: "{{language}}"
+  # What every task's verification runs: keep it to unit tests (mocks, no
+  # database or Docker) — several tasks verify side by side.
   test_command: "{{test_command}}"
-  # What an integration run checks when a handover's breakdown has no
-  # "Integration verification" code block (default: test_command).
+  # Tests that need a database or Docker run once, after every task is
+  # verified: here, or as the breakdown's "Integration verification" code
+  # block, which wins (default: test_command).
   # integration_command: "ENABLE_INTEGRATION_TEST=true go test ./test/..."
   # A task run verifies only what its change reaches (Go: the changed
   # packages and their importers, in place of `./...`); `full` runs the
