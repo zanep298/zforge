@@ -33,8 +33,10 @@
 //!   group currently running, then restores the default action and
 //!   re-raises, so zforge itself still terminates exactly as before.
 //! - When [`CHILD_PGIDS_FILE_ENV`] is set (a background run's worker sets it
-//!   to a file in the run directory), the active child groups are recorded
-//!   there, and `run cancel` escalates to SIGKILL on them too.
+//!   to a file in the run directory) — or the thread named its own with
+//!   [`set_thread_child_pgids_file`], as each of a feature loop's parallel
+//!   runs does — the child groups started from there are recorded in that
+//!   file, and `run cancel` escalates to SIGKILL on them too.
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -210,8 +212,8 @@ impl Drain {
 mod group {
     //! Process-group control and signal forwarding (unix).
 
-    use super::CHILD_PGIDS_FILE_ENV;
     use std::os::unix::process::CommandExt;
+    use std::path::PathBuf;
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::sync::{Mutex, Once};
@@ -228,6 +230,13 @@ mod group {
 
     pub fn take_interrupt() -> Option<i32> {
         match CAUGHT.swap(0, Ordering::SeqCst) {
+            0 => None,
+            sig => Some(sig),
+        }
+    }
+
+    pub fn interrupt_pending() -> Option<i32> {
+        match CAUGHT.load(Ordering::SeqCst) {
             0 => None,
             sig => Some(sig),
         }
@@ -280,18 +289,31 @@ mod group {
     static FILE_LOCK: Mutex<()> = Mutex::new(());
     static INSTALL: Once = Once::new();
 
+    /// Which child-pgid file each recorded group belongs to. Never read
+    /// by the signal handler, which only needs `ACTIVE`.
+    static OWNERS: Mutex<Vec<(i32, PathBuf)>> = Mutex::new(Vec::new());
+
     /// Removes the child from the registry when dropped.
     pub struct Registration {
         slot: Option<usize>,
+        file: Option<PathBuf>,
+        pgid: i32,
     }
 
     impl Drop for Registration {
         fn drop(&mut self) {
             if let Some(i) = self.slot {
                 ACTIVE[i].store(0, Ordering::SeqCst);
-                persist();
+            }
+            if let Some(file) = &self.file {
+                owners().retain(|(p, _)| *p != self.pgid);
+                persist(file);
             }
         }
+    }
+
+    fn owners() -> std::sync::MutexGuard<'static, Vec<(i32, PathBuf)>> {
+        OWNERS.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn register(pgid: u32) -> Registration {
@@ -308,28 +330,24 @@ mod group {
                  pgid {pgid} will not receive forwarded signals"
             );
         }
-        persist();
-        Registration { slot }
+        let file = super::child_pgids_file_now();
+        if let Some(file) = &file {
+            owners().push((pgid, file.clone()));
+            persist(file);
+        }
+        Registration { slot, file, pgid }
     }
 
-    fn active_pgids() -> Vec<i32> {
-        ACTIVE
-            .iter()
-            .map(|a| a.load(Ordering::SeqCst))
-            .filter(|&p| p > 0)
-            .collect()
-    }
-
-    /// Mirror the active set into `$ZFORGE_CHILD_PGIDS_FILE`, if set.
-    /// Best-effort: failing to record only weakens cancel escalation.
-    fn persist() {
-        let Some(path) = std::env::var_os(CHILD_PGIDS_FILE_ENV) else {
-            return;
-        };
+    /// Mirror the groups recorded for `path` into it. Best-effort:
+    /// failing to record only weakens cancel escalation.
+    fn persist(path: &std::path::Path) {
         let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let body: String = active_pgids().iter().map(|p| format!("{p}\n")).collect();
-        let path = std::path::PathBuf::from(path);
-        if let Err(e) = crate::fs::write_atomic(&path, body.as_bytes()) {
+        let body: String = owners()
+            .iter()
+            .filter(|(_, f)| f == path)
+            .map(|(p, _)| format!("{p}\n"))
+            .collect();
+        if let Err(e) = crate::fs::write_atomic(path, body.as_bytes()) {
             eprintln!("zforge: could not record child process groups in {path:?}: {e:#}");
         }
     }
@@ -463,6 +481,9 @@ mod group {
     pub fn take_interrupt() -> Option<i32> {
         None
     }
+    pub fn interrupt_pending() -> Option<i32> {
+        None
+    }
 }
 
 /// From now on SIGINT/SIGTERM/SIGHUP stop every running child tree as
@@ -476,6 +497,30 @@ pub fn catch_interrupts() {
 /// The signal caught since the last call, if any (see [`catch_interrupts`]).
 pub fn take_interrupt() -> Option<i32> {
     group::take_interrupt()
+}
+
+thread_local! {
+    static THREAD_PGIDS_FILE: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Record the child groups this thread starts in `file` (over
+/// [`CHILD_PGIDS_FILE_ENV`]); `None` goes back to the variable.
+pub fn set_thread_child_pgids_file(file: Option<PathBuf>) {
+    THREAD_PGIDS_FILE.with(|f| *f.borrow_mut() = file);
+}
+
+/// Where the current thread's child groups are recorded, if anywhere.
+fn child_pgids_file_now() -> Option<PathBuf> {
+    THREAD_PGIDS_FILE
+        .with(|f| f.borrow().clone())
+        .or_else(|| std::env::var_os(CHILD_PGIDS_FILE_ENV).map(PathBuf::from))
+}
+
+/// The signal caught and not yet taken, without taking it: every parallel
+/// run of a feature loop sees it (see [`take_interrupt`]).
+pub fn interrupt_pending() -> Option<i32> {
+    group::interrupt_pending()
 }
 
 /// Process groups recorded in a `CHILD_PGIDS_FILE_ENV` file.

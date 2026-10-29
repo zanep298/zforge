@@ -2363,3 +2363,46 @@ fn the_notify_command_is_told_how_a_handover_ended() {
         "{notified}"
     );
 }
+
+/// `execution.parallel`: independent ready tasks run at the same time,
+/// each in its own worktree, and the handover still ends verified.
+#[test]
+fn independent_tasks_run_side_by_side() {
+    let p = feature_project(3);
+    let cfg = p.root.join(".zforge/config.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, text.replace("parallel: 1", "parallel: 3")).unwrap();
+    // The task from the worktree's branch: the shared prompt file is not
+    // safe to read when agents overlap. Each records when it started and
+    // ended, holding on long enough for the other to start.
+    p.stub(&format!(
+        "task=$(git rev-parse --abbrev-ref HEAD | cut -d/ -f2)\n\
+         {now} > {m}/$task.start\nsleep 1\n{fix}\ntouch \"$task.done\"\n\
+         {now} > {m}/$task.end",
+        now = "perl -MTime::HiRes=time -e 'printf \"%d\\n\", time * 1e6'",
+        m = p.marks.display(),
+        fix = fix_and_report(),
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("feature: verified"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let at = |f: &str| -> u128 {
+        std::fs::read_to_string(p.marks.join(f))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    // TASK-001 and TASK-004 depend on nothing: they overlapped.
+    assert!(
+        at("TASK-004.start") < at("TASK-001.end") && at("TASK-001.start") < at("TASK-004.end"),
+        "TASK-001 and TASK-004 ran one after the other"
+    );
+    // TASK-002 waited for TASK-001.
+    assert!(at("TASK-002.start") > at("TASK-001.end"));
+}

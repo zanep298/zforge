@@ -177,6 +177,13 @@ pub struct ExecutionConfig {
     /// there too is not the run's, and is tolerated.
     #[serde(default = "default_true")]
     pub baseline_compare: bool,
+    /// How many ready tasks of a handover run at once (`run::feature_ops`).
+    #[serde(default = "default_parallel")]
+    pub parallel: usize,
+}
+
+fn default_parallel() -> usize {
+    3
 }
 
 /// `execution.after_accept`.
@@ -206,6 +213,7 @@ impl Default for ExecutionConfig {
             after_accept: AfterAccept::default(),
             notify_command: None,
             baseline_compare: true,
+            parallel: default_parallel(),
         }
     }
 }

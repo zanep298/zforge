@@ -395,7 +395,7 @@ fn fingerprint(dir: &Path) -> Option<String> {
 
 /// A caught SIGINT/SIGTERM/SIGHUP ends the run `cancelled`.
 fn interrupted() -> Option<RunEvent> {
-    crate::process::take_interrupt().map(|sig| RunEvent::Cancelled {
+    crate::process::interrupt_pending().map(|sig| RunEvent::Cancelled {
         at: Utc::now(),
         reason: format!("interrupted by signal {sig}"),
     })

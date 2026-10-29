@@ -1,7 +1,8 @@
 //! Running a whole handover (MOC-C TASK-005; REQ-001, REQ-005, REQ-008).
 //!
 //! `zforge run <HANDOVER>` walks the handover's tasks in manifest order and
-//! then its integration check, one run at a time. What to do next is always
+//! then its integration check, running up to `execution.parallel` (default
+//! 3) ready tasks side by side, each in its own worktree and thread. What to do next is always
 //! decided from [`FeatureState`] — the run records — never from memory of
 //! an earlier invocation, so running the command again after an interruption
 //! continues where it stopped:
@@ -33,8 +34,9 @@ use super::record::{self, RunKind, RunStatus};
 use super::{contract, execute, integrate, ops, reconcile, view};
 use crate::lock::{self, LockError, LockGuard};
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 pub const PID: &str = "pid";
 pub const LAUNCH_PID: &str = "launch.pid";
@@ -132,6 +134,8 @@ pub fn next_step(f: &FeatureState, own: &BTreeSet<String>, refused: &BTreeSet<St
         }
         match p {
             Progress::Waiting { on } if on.is_empty() => Some(Ok(None)),
+            // This loop's own run in flight: nothing to do for it now.
+            Progress::Running { run } if own.contains(run) => None,
             Progress::Running { run } => Some(Err(run.clone())),
             Progress::Stopped {
                 run,
@@ -232,28 +236,135 @@ pub fn run_feature(project_root: &Path, handover_id: &str) -> Result<FeatureStat
     result
 }
 
+/// A run of the loop that ended, sent back by its thread.
+struct Finished {
+    what: String,
+    run: record::Run,
+    state: Result<record::RunState>,
+}
+
+/// What starting the next step did.
+enum Started {
+    /// A run is going (or a task was reused): look again.
+    Yes,
+    /// Nothing to start now.
+    Nothing(Step, Box<FeatureState>),
+}
+
 fn drive(project_root: &Path, handover: &str) -> Result<FeatureState> {
     let h = contract::load_handover(project_root, handover)?;
+    // Independent ready tasks run side by side, each in its own worktree.
+    let parallel = execute::load_config(project_root)
+        .map(|c| c.execution.parallel)
+        .unwrap_or(1)
+        .max(1);
     let mut own = BTreeSet::new();
     let mut refused = BTreeSet::new();
     let mut stacked = BTreeSet::new();
+    // What is in flight — a task, or the integration — and its run.
+    let mut active: BTreeMap<String, String> = BTreeMap::new();
+    let (tx, rx) = mpsc::channel::<Finished>();
+    let mut failure: Option<anyhow::Error> = None;
+    let mut interrupted = false;
     loop {
-        if crate::process::take_interrupt().is_some() {
-            return Err(Interrupted.into());
+        if crate::process::interrupt_pending().is_some() {
+            interrupted = true;
         }
-        let f = feature::load(project_root, handover)?;
-        let step = next_step(&f, &own, &refused);
-        let (what, retry_of, created) = match stack(project_root, &h, handover, &f, &step, &mut stacked)? {
-            Some((task, created)) => (task, None, created),
-            None => match step {
-            Step::Done => return Ok(f),
-            Step::Busy { what, run } => bail!(
-                "{what} is being run by {run} outside this command; wait for it or `zforge run cancel {run}`"
-            ),
+        if !interrupted && failure.is_none() && active.len() < parallel {
+            let mut skip = refused.clone();
+            skip.extend(active.keys().cloned());
+            let started = start_next(
+                project_root,
+                &h,
+                handover,
+                &mut own,
+                &mut refused,
+                &mut stacked,
+                &skip,
+                |what, run| {
+                    active.insert(what.clone(), run.id.clone());
+                    spawn_run(project_root, what, run, tx.clone());
+                },
+            )?;
+            match started {
+                Started::Yes => continue,
+                Started::Nothing(Step::Done, f) if active.is_empty() => return Ok(*f),
+                Started::Nothing(Step::Busy { what, run }, _) if active.is_empty() => bail!(
+                    "{what} is being run by {run} outside this command; wait for it or `zforge run cancel {run}`"
+                ),
+                Started::Nothing(..) => {}
+            }
+        }
+        if active.is_empty() {
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            if interrupted {
+                return Err(Interrupted.into());
+            }
+            // Nothing in flight and nothing to start: look again.
+            continue;
+        }
+        let done = rx.recv().context("a run's thread ended without a word")?;
+        active.remove(&done.what);
+        match done.state {
+            Ok(state) => {
+                eprintln!(
+                    "{} {} {}{}",
+                    if state.status == RunStatus::Verified {
+                        "✓"
+                    } else {
+                        "✗"
+                    },
+                    done.run.id,
+                    state.status.as_str(),
+                    state
+                        .reason
+                        .as_deref()
+                        .and_then(|r| r.lines().next())
+                        .map(|r| format!(" — {r}"))
+                        .unwrap_or_default()
+                );
+                if state.status == RunStatus::Cancelled
+                    && state
+                        .reason
+                        .as_deref()
+                        .is_some_and(|r| r.contains("signal"))
+                {
+                    interrupted = true;
+                }
+            }
+            Err(e) => {
+                eprintln!("✗ {}: {e:#}", done.run.id);
+                failure.get_or_insert(e);
+            }
+        }
+    }
+}
+
+/// Start the next step, if there is one now: reuse, a stacked run, a new
+/// run or a retry. `skip` are tasks not to start (refused, in flight);
+/// `go` gets each created run.
+#[allow(clippy::too_many_arguments)]
+fn start_next(
+    project_root: &Path,
+    h: &contract::Handover,
+    handover: &str,
+    own: &mut BTreeSet<String>,
+    refused: &mut BTreeSet<String>,
+    stacked: &mut BTreeSet<String>,
+    skip: &BTreeSet<String>,
+    mut go: impl FnMut(&String, record::Run),
+) -> Result<Started> {
+    let f = feature::load(project_root, handover)?;
+    let step = next_step(&f, own, skip);
+    let (what, retry_of, created) = match stack(project_root, h, handover, &f, &step, stacked)? {
+        Some((task, created)) => (task, None, created),
+        None => match step {
             Step::Task {
-                task,
+                ref task,
                 retry_of: None,
-            } if reuse(project_root, &h, &task)? => continue,
+            } if reuse(project_root, h, task)? => return Ok(Started::Yes),
             Step::Task { task, retry_of } => {
                 let r = execute::create(project_root, handover, &task, retry_of.as_deref());
                 (task, retry_of, r)
@@ -262,55 +373,44 @@ fn drive(project_root: &Path, handover: &str) -> Result<FeatureState> {
                 let r = integrate::create(project_root, handover, retry_of.as_deref());
                 (integrate::TASK.to_string(), retry_of, r)
             }
-            },
-        };
-        let run = match created {
-            Ok(run) => run,
-            Err(e) => {
-                eprintln!("✗ {what}: {e:#}");
-                refused.insert(what);
-                continue;
-            }
-        };
-        own.insert(run.id.clone());
-        eprintln!(
-            "▶ {} — {what}{}",
-            run.id,
-            retry_of
-                .map(|r| format!(" (retries {r})"))
-                .unwrap_or_default()
-        );
-        std::env::set_var(
-            crate::process::CHILD_PGIDS_FILE_ENV,
-            crate::process::child_pgids_file(&run.dir),
-        );
-        let state = execute::execute(project_root, &run)?;
-        view::write(project_root, &run, &state)?;
-        eprintln!(
-            "{} {} {}{}",
-            if state.status == RunStatus::Verified {
-                "✓"
-            } else {
-                "✗"
-            },
-            run.id,
-            state.status.as_str(),
-            state
-                .reason
-                .as_deref()
-                .and_then(|r| r.lines().next())
-                .map(|r| format!(" — {r}"))
-                .unwrap_or_default()
-        );
-        if state.status == RunStatus::Cancelled
-            && state
-                .reason
-                .as_deref()
-                .is_some_and(|r| r.contains("signal"))
-        {
-            return Err(Interrupted.into());
+            other => return Ok(Started::Nothing(other, Box::new(f))),
+        },
+    };
+    match created {
+        Ok(run) => {
+            own.insert(run.id.clone());
+            eprintln!(
+                "▶ {} — {what}{}",
+                run.id,
+                retry_of
+                    .map(|r| format!(" (retries {r})"))
+                    .unwrap_or_default()
+            );
+            go(&what, run);
+        }
+        Err(e) => {
+            eprintln!("✗ {what}: {e:#}");
+            refused.insert(what);
         }
     }
+    Ok(Started::Yes)
+}
+
+/// Carry out `run` on its own thread, recording its child process groups in
+/// its own directory, and send back how it ended.
+fn spawn_run(project_root: &Path, what: &str, run: record::Run, tx: mpsc::Sender<Finished>) {
+    let root = project_root.to_path_buf();
+    let what = what.to_string();
+    std::thread::spawn(move || {
+        crate::process::set_thread_child_pgids_file(Some(crate::process::child_pgids_file(
+            &run.dir,
+        )));
+        let state = execute::execute(&root, &run).and_then(|state| {
+            view::write(&root, &run, &state)?;
+            Ok(state)
+        });
+        let _ = tx.send(Finished { what, run, state });
+    });
 }
 
 /// Before a step merges verified outputs — the integration's leaves, or a

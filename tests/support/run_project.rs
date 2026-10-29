@@ -101,7 +101,7 @@ impl Project {
             root.join(".zforge/config.yaml"),
             format!(
                 "project:\n  name: t\n  language: shell\n  test_command: \"sh test.sh\"\n\
-                 execution:\n  budget_usd: {budget}\n  max_iterations: {iterations}\n"
+                 execution:\n  budget_usd: {budget}\n  max_iterations: {iterations}\n  parallel: 1\n"
             ),
         )
         .unwrap();

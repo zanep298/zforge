@@ -46,6 +46,8 @@ pub(crate) const EXECUTION_BLOCK: &str = "execution:
   # A failing verification is compared with the same tests before the
   # change; what failed there too is not counted. Off: only the known list.
   # baseline_compare: false
+  # How many ready tasks of a handover run at once, each in its worktree.
+  # parallel: 3
   # notify_command: osascript -e \"display notification \\\"$ZFORGE_SUMMARY\\\" with title \\\"zforge\\\"\"
 ";
 

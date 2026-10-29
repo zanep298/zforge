@@ -663,7 +663,8 @@ fn bullets(items: &[String]) -> String {
 
 /// A caught SIGINT/SIGTERM/SIGHUP stops the run (see `process::catch_interrupts`).
 fn interrupted() -> Result<()> {
-    match crate::process::take_interrupt() {
+    // Peeked, not taken: every parallel run of a loop must see it.
+    match crate::process::interrupt_pending() {
         Some(sig) => Err(Halt::Cancelled(format!("interrupted by signal {sig}")).into()),
         None => Ok(()),
     }

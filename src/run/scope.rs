@@ -217,22 +217,28 @@ pub fn baseline_failures(
     }
     let dir = super::worktree::path_for(project_root, &format!("base-{run_id}"));
     let dir_s = dir.to_string_lossy().into_owned();
-    if dir.exists() {
-        let _ = git::run(project_root, &["worktree", "remove", "--force", &dir_s]);
+    {
+        let _lock = super::worktree::worktree_lock();
+        if dir.exists() {
+            let _ = git::run(project_root, &["worktree", "remove", "--force", &dir_s]);
+        }
+        git::ok(
+            project_root,
+            &["worktree", "add", "--detach", &dir_s, commit],
+        )
+        .with_context(|| format!("check out {commit} to run the baseline"))?;
     }
-    git::ok(
-        project_root,
-        &["worktree", "add", "--detach", &dir_s, commit],
-    )
-    .with_context(|| format!("check out {commit} to run the baseline"))?;
     let result = crate::runner::run_with_language(
         command,
         &dir,
         config.execution.test_timeout_secs,
         &config.project.language,
     );
-    let _ = git::run(project_root, &["worktree", "remove", "--force", &dir_s]);
-    let _ = git::run(project_root, &["worktree", "prune"]);
+    {
+        let _lock = super::worktree::worktree_lock();
+        let _ = git::run(project_root, &["worktree", "remove", "--force", &dir_s]);
+        let _ = git::run(project_root, &["worktree", "prune"]);
+    }
     let result = result?;
     if result.timed_out {
         anyhow::bail!("the baseline run timed out");
