@@ -172,6 +172,11 @@ pub struct ExecutionConfig {
     /// `ZFORGE_SUMMARY` set — e.g. a desktop notification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_command: Option<String>,
+    /// A failing verification is compared with the same command on the
+    /// run's start commit (`run::scope::baseline_failures`): what fails
+    /// there too is not the run's, and is tolerated.
+    #[serde(default = "default_true")]
+    pub baseline_compare: bool,
 }
 
 /// `execution.after_accept`.
@@ -200,6 +205,7 @@ impl Default for ExecutionConfig {
             infra_patterns: Vec::new(),
             after_accept: AfterAccept::default(),
             notify_command: None,
+            baseline_compare: true,
         }
     }
 }
@@ -260,6 +266,22 @@ pub struct ProjectConfig {
     /// one command per line. Absent, it is `test_command`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integration_command: Option<String>,
+    /// What a task run's verification runs (`run::scope`): only what the
+    /// change can reach (`affected`, the default), or the whole test
+    /// command (`full`). Integration runs always run their checks whole.
+    #[serde(default)]
+    pub test_scope: TestScope,
+}
+
+/// `project.test_scope`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TestScope {
+    /// The packages the change touches and those importing them (Go);
+    /// the whole command where zforge cannot tell.
+    #[default]
+    Affected,
+    Full,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

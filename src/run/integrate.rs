@@ -145,7 +145,13 @@ pub fn execute(project_root: &Path, run: &Run) -> Result<RunState> {
         }
     };
     run.append(&RunEvent::VerifyStarted { at: Utc::now() })?;
-    match check(run, &meta, &checks, &infra_patterns(project_root))? {
+    match check(
+        project_root,
+        run,
+        &meta,
+        &checks,
+        &infra_patterns(project_root),
+    )? {
         Some(end) => run.append(&end),
         None => seal(run, &meta),
     }
@@ -172,7 +178,13 @@ fn prepare(project_root: &Path, meta: &RunMeta) -> Result<Checks> {
 /// that ends the run. A command failing with output that names the
 /// environment ([`infra_match`]) is run once more after [`INFRA_RETRY_DELAY`];
 /// failing again, the run fails with an [`INFRA`] reason.
-fn check(run: &Run, meta: &RunMeta, checks: &Checks, extra: &[String]) -> Result<Option<RunEvent>> {
+fn check(
+    project_root: &Path,
+    run: &Run,
+    meta: &RunMeta,
+    checks: &Checks,
+    extra: &[String],
+) -> Result<Option<RunEvent>> {
     let mut log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -201,6 +213,24 @@ fn check(run: &Run, meta: &RunMeta, checks: &Checks, extra: &[String]) -> Result
                     )?;
                 }
                 break;
+            }
+            // The project's test command failing only where the baseline
+            // fails too is not this handover's.
+            if !verdict.starts_with("timed out") {
+                if let Some(names) = baseline_only(project_root, run, meta, cmd, &text) {
+                    writeln!(
+                        log,
+                        "(every failing test also fails on the baseline {}: {}; not counted)\n",
+                        short(&meta.baseline_commit),
+                        names.join(", ")
+                    )?;
+                    eprintln!(
+                        "{}: integration — `{cmd}` fails only where the baseline does ({} test(s)); not counted",
+                        run.id,
+                        names.len()
+                    );
+                    break;
+                }
             }
             // A timeout is the check's own verdict, whatever it printed.
             let infra = (!verdict.starts_with("timed out"))
@@ -251,6 +281,45 @@ fn check(run: &Run, meta: &RunMeta, checks: &Checks, extra: &[String]) -> Result
         }
     }
     Ok(None)
+}
+
+/// When `cmd` is the project's test command, `execution.baseline_compare`
+/// is on and every test its `output` names as failing also fails on the
+/// handover's baseline commit: those names. `None` otherwise — a failure
+/// with no names is never the baseline's.
+fn baseline_only(
+    project_root: &Path,
+    run: &Run,
+    meta: &RunMeta,
+    cmd: &str,
+    output: &str,
+) -> Option<Vec<String>> {
+    let config = super::execute::load_config(project_root).ok()?;
+    if !config.execution.baseline_compare || cmd.trim() != config.project.test_command.trim() {
+        return None;
+    }
+    let failed = crate::runner::parse_test_output(output, &config.project.language).failed_names;
+    if failed.is_empty() {
+        return None;
+    }
+    let before = match super::scope::baseline_failures(
+        project_root,
+        &run.id,
+        &meta.baseline_commit,
+        cmd,
+        &config,
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("warning: no baseline to compare with: {e:#}");
+            return None;
+        }
+    };
+    failed.iter().all(|f| before.contains(f)).then_some(failed)
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(12)]
 }
 
 /// Run one command in the worktree: its output and its verdict (empty when

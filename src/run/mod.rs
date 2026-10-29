@@ -23,6 +23,7 @@ pub mod reconcile;
 pub mod record;
 pub mod reuse;
 pub mod review;
+pub mod scope;
 pub mod start;
 pub mod view;
 pub mod worktree;

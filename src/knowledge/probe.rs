@@ -408,6 +408,7 @@ mod tests {
                 language: language.into(),
                 test_command: test_command.into(),
                 integration_command: None,
+                test_scope: Default::default(),
             },
             paths: Default::default(),
             runner: Default::default(),

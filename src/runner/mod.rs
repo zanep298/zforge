@@ -121,6 +121,8 @@ pub fn parse_go_test_output(raw: &str) -> TestResult {
     let mut failed_tests = 0usize;
     let mut failed_names: Vec<String> = Vec::new();
     let mut passed = true;
+    // Failing names read before the current package's summary line.
+    let mut names_at_package = 0usize;
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -138,6 +140,23 @@ pub fn parse_go_test_output(raw: &str) -> TestResult {
         }
         if trimmed == "FAIL" || trimmed.starts_with("FAIL\t") || trimmed.starts_with("FAIL: ") {
             passed = false;
+        }
+        // A package that failed without naming a test — a build or setup
+        // failure, a TestMain exit — is named itself, so a list of
+        // tolerated test names can never hide it.
+        if let Some(rest) = trimmed.strip_prefix("FAIL\t") {
+            if failed_names.len() == names_at_package {
+                let pkg = rest.split('\t').next().unwrap_or(rest).trim();
+                failed_names.push(pkg.to_string());
+            }
+        }
+        if trimmed.starts_with("ok  \t")
+            || trimmed.starts_with("ok \t")
+            || trimmed.starts_with("ok\t")
+            || trimmed.starts_with("FAIL\t")
+            || trimmed.starts_with("?   \t")
+        {
+            names_at_package = failed_names.len();
         }
     }
 
@@ -452,6 +471,31 @@ FAIL\texample.com/foo\t0.123s
         assert_eq!(r.failed_tests, 1);
         assert_eq!(r.failed_names, vec!["TestMul"]);
         assert!(!r.passed);
+    }
+
+    /// A package that fails without a failing test is named itself, so a
+    /// tolerated test failure elsewhere cannot hide it.
+    #[test]
+    fn go_parser_names_a_package_that_fails_without_a_test() {
+        let raw = "\
+--- FAIL: TestOld (0.00s)
+FAIL
+FAIL\texample.com/old\t0.010s
+# example.com/new
+new/x.go:3:1: syntax error
+FAIL\texample.com/new [build failed]
+ok  \texample.com/fine\t0.020s
+FAIL\texample.com/main\t0.001s
+";
+        let r = parse_go_test_output(raw);
+        assert_eq!(
+            r.failed_names,
+            [
+                "TestOld",
+                "example.com/new [build failed]",
+                "example.com/main"
+            ]
+        );
     }
 
     #[test]

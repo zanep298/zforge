@@ -12,11 +12,15 @@ current directory (this run's own git worktree) and nowhere else.
   conventions and the nearest existing code in the module you change —
   read neighbouring files first. Suggestions in the solution may be
   replaced by an equivalent; binding decisions ("Binding decisions") may not.
-- Verification runs `{{test_command}}` in this directory. Run it yourself
-  before you finish: the task is done when it passes. A test that proves a
-  criterion must run under it — not be skipped by an env var, build tag or
-  skip marker it does not set. Then run the formatter and linter the
-  project uses on what you changed.
+- Verification runs `{{test_command}}` in this directory, narrowed to the
+  packages your change touches and those that import them; a failure that
+  also fails before your change is not counted. Run the same tests
+  yourself before you finish (for Go, `go test` on the packages you
+  changed and their importers): the task is done when they pass. Leave
+  failures that were there before alone unless the task is about them. A
+  test that proves a criterion must run under it — not be skipped by an
+  env var, build tag or skip marker it does not set. Then run the
+  formatter and linter the project uses on what you changed.
 - Generated files (`Code generated … DO NOT EDIT`, ORM/query, swagger,
   proto, mocks) are regenerated with the project's command, never edited by
   hand.

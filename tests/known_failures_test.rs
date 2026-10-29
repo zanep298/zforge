@@ -37,7 +37,12 @@ fn known_project(known: &[&str], script: &str) -> Project {
     let text = std::fs::read_to_string(&config_path).unwrap();
     std::fs::write(
         &config_path,
-        text.replace("language: shell", "language: rust"),
+        // Only the pinned list here: comparing with the baseline would
+        // tolerate every failure the committed script has.
+        format!(
+            "{}  baseline_compare: false\n",
+            text.replace("language: shell", "language: rust")
+        ),
     )
     .unwrap();
 
@@ -137,4 +142,88 @@ fn no_known_failures_means_no_new_fields_on_the_event() {
     assert_eq!(verified["event"], "verified");
     assert!(verified.get("tolerated").is_none(), "{verified}");
     assert!(verified.get("known_passing").is_none(), "{verified}");
+}
+
+/// Without a known list, what fails on the run's start commit too is not
+/// the run's: a run failing only those verifies, recording them as
+/// tolerated.
+#[test]
+fn a_failure_already_on_the_baseline_is_tolerated() {
+    let p = Project::with(3.0, 2, &[("TASK-001", "")], "sh test.sh");
+    std::fs::write(p.root.join("test.sh"), FAILS_TEST_A).unwrap();
+    rust_and_commit(&p);
+    p.hand_over_again();
+    p.stub(&format!("cat {FIXTURE}"));
+
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let verified = p.last("RUN-001");
+    assert_eq!(verified["event"], "verified");
+    assert_eq!(verified["tolerated"], serde_json::json!(["TestA"]));
+    assert!(
+        err(&out).contains("also fail before this change"),
+        "{}",
+        err(&out)
+    );
+}
+
+/// A failure the run brought is still the run's.
+#[test]
+fn a_new_failure_is_not_tolerated() {
+    let p = Project::with(3.0, 1, &[("TASK-001", "")], "sh test.sh");
+    std::fs::write(p.root.join("test.sh"), FAILS_TEST_A).unwrap();
+    rust_and_commit(&p);
+    p.hand_over_again();
+    // The agent's change makes TestLogin fail as well.
+    p.stub(&format!(
+        "printf '%s' '{}' > test.sh\ncat {FIXTURE}",
+        FAILS_TEST_A_AND_LOGIN
+            .replace('\n', "\\n")
+            .replace('"', "\\\"")
+    ));
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(!out.status.success());
+    let reason = p.last("RUN-001")["reason"].as_str().unwrap().to_string();
+    assert!(
+        reason.contains("TestLogin") || reason.contains("test.sh"),
+        "{reason}"
+    );
+}
+
+/// Parse the stub's output as cargo's, and commit the test script.
+fn rust_and_commit(p: &Project) {
+    let config_path = p.root.join(".zforge/config.yaml");
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        text.replace("language: shell", "language: rust"),
+    )
+    .unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "baseline-setup",
+    ]);
+}
+
+/// The integration's test command failing only where the baseline fails
+/// too passes, and its log says why.
+#[test]
+fn an_integration_failing_only_like_the_baseline_passes() {
+    let p = Project::with(3.0, 2, &[("TASK-001", "")], "sh test.sh");
+    std::fs::write(p.root.join("test.sh"), FAILS_TEST_A).unwrap();
+    rust_and_commit(&p);
+    p.hand_over_again();
+    p.stub(&format!("cat {FIXTURE}"));
+
+    let out = p.zforge(&["run", "HANDOVER-002"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let log = std::fs::read_to_string(p.run_dir("RUN-002").join("checks.log")).unwrap();
+    assert!(log.contains("also fails on the baseline"), "{log}");
+    assert!(log.contains("TestA"), "{log}");
 }

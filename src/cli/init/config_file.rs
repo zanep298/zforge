@@ -43,6 +43,9 @@ pub(crate) const EXECUTION_BLOCK: &str = "execution:
   # after_accept: handover
   # Run when a handover's loop ends, with ZFORGE_HANDOVER, ZFORGE_RESULT
   # (verified, stopped, interrupted, error) and ZFORGE_SUMMARY set.
+  # A failing verification is compared with the same tests before the
+  # change; what failed there too is not counted. Off: only the known list.
+  # baseline_compare: false
   # notify_command: osascript -e \"display notification \\\"$ZFORGE_SUMMARY\\\" with title \\\"zforge\\\"\"
 ";
 
@@ -61,6 +64,10 @@ project:
   # What an integration run checks when a handover's breakdown has no
   # "Integration verification" code block (default: test_command).
   # integration_command: "ENABLE_INTEGRATION_TEST=true go test ./test/..."
+  # A task run verifies only what its change reaches (Go: the changed
+  # packages and their importers, in place of `./...`); `full` runs the
+  # whole test command.
+  # test_scope: full
 runner:
   default: "{{default_runner}}"
 paths:

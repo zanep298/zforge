@@ -380,15 +380,49 @@ fn work(
     let verify = || -> Result<VerifyOutcome> {
         interrupted()?;
         run.append(&RunEvent::VerifyStarted { at: Utc::now() })?;
-        eprintln!("{}: verifying — {}", run.id, config.project.test_command);
+        // Only what the change can reach (`project.test_scope`).
+        let scoped = super::scope::verify_command(config, &work_dir, &start);
+        eprintln!("{}: verifying — {}", run.id, scoped.command);
         let result = crate::runner::run_with_language(
-            &config.project.test_command,
+            &scoped.command,
             &work_dir,
             config.execution.test_timeout_secs,
             &config.project.language,
         );
         interrupted()?;
         let result = result?;
+        // What fails on the start commit too is not this run's.
+        let mut known = contract.manifest.known_failures.clone();
+        if config.execution.baseline_compare
+            && !result.passed
+            && !result.timed_out
+            && !result.failed_names.is_empty()
+        {
+            match super::scope::baseline_failures(
+                project_root,
+                &run.id,
+                &start,
+                &scoped.command,
+                config,
+            ) {
+                Ok(before) => {
+                    let new: Vec<&String> = before.iter().filter(|b| !known.contains(b)).collect();
+                    if !new.is_empty() {
+                        eprintln!(
+                            "{}: {} failure(s) also fail before this change; not counted",
+                            run.id,
+                            result
+                                .failed_names
+                                .iter()
+                                .filter(|f| new.contains(f))
+                                .count()
+                        );
+                    }
+                    known.extend(new.into_iter().cloned());
+                }
+                Err(e) => eprintln!("warning: no baseline to compare with: {e:#}"),
+            }
+        }
         let candidate = crate::evidence::fingerprint(&work_dir)
             .hash()
             .map(String::from);
@@ -399,11 +433,15 @@ fn work(
         // passes this way (AC-03). The agent's feedback — `failed_names`
         // below — never names a known failure (AC-02); the full raw list
         // still goes into `verify_failed`'s record.
-        let tolerance = super::known_failures::evaluate(
-            &contract.manifest.known_failures,
+        let mut tolerance = super::known_failures::evaluate(
+            &known,
             result.passed && !result.timed_out,
             &result.failed_names,
         );
+        // Only the pinned list can be suggested for dropping.
+        tolerance
+            .known_passing
+            .retain(|k| contract.manifest.known_failures.contains(k));
         let outcome = VerifyOutcome {
             passed: tolerance.passes && !result.timed_out,
             total_tests: result.total_tests,
