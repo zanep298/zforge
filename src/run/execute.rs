@@ -406,27 +406,32 @@ fn work(
             && !result.timed_out
             && !result.failed_names.is_empty()
         {
+            let now = super::scope::failures(
+                &config.project.language,
+                &result.raw_output,
+                &result.failed_names,
+            );
             match super::scope::baseline_failures(
                 project_root,
                 &run.id,
                 &start,
                 &scoped.command,
                 config,
+                &now,
             ) {
                 Ok(before) => {
-                    let new: Vec<&String> = before.iter().filter(|b| !known.contains(b)).collect();
+                    let new: Vec<String> = super::scope::tolerated(&now, &before)
+                        .into_iter()
+                        .filter(|t| !known.contains(t))
+                        .collect();
                     if !new.is_empty() {
                         eprintln!(
                             "{}: {} failure(s) also fail before this change; not counted",
                             run.id,
-                            result
-                                .failed_names
-                                .iter()
-                                .filter(|f| new.contains(f))
-                                .count()
+                            new.len()
                         );
                     }
-                    known.extend(new.into_iter().cloned());
+                    known.extend(new);
                 }
                 Err(e) => eprintln!("warning: no baseline to compare with: {e:#}"),
             }

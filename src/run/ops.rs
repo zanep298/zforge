@@ -121,6 +121,7 @@ pub fn worker(project_root: &Path, run_id: &str) -> Result<RunState> {
     crate::process::catch_interrupts();
     let state = execute::execute(project_root, &run)?;
     view::write(project_root, &run, &state)?;
+    super::added::after_run(project_root, &run, &state);
     Ok(state)
 }
 

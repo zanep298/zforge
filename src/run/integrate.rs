@@ -298,16 +298,18 @@ fn baseline_only(
     if !config.execution.baseline_compare || cmd.trim() != config.project.test_command.trim() {
         return None;
     }
-    let failed = crate::runner::parse_test_output(output, &config.project.language).failed_names;
-    if failed.is_empty() {
+    let parsed = crate::runner::parse_test_output(output, &config.project.language);
+    if parsed.failed_names.is_empty() {
         return None;
     }
+    let now = super::scope::failures(&config.project.language, output, &parsed.failed_names);
     let before = match super::scope::baseline_failures(
         project_root,
         &run.id,
         &meta.baseline_commit,
         cmd,
         &config,
+        &now,
     ) {
         Ok(b) => b,
         Err(e) => {
@@ -315,7 +317,7 @@ fn baseline_only(
             return None;
         }
     };
-    failed.iter().all(|f| before.contains(f)).then_some(failed)
+    now.is_subset(&before).then_some(parsed.failed_names)
 }
 
 fn short(commit: &str) -> &str {

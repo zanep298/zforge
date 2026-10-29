@@ -323,30 +323,11 @@ fn drive(project_root: &Path, handover: &str) -> Result<FeatureState> {
                         .map(|r| format!(" — {r}"))
                         .unwrap_or_default()
                 );
-                if state.status == RunStatus::Verified && done.what != integrate::TASK {
-                    let c = super::added::collect(
-                        project_root,
-                        &h,
-                        &done.run,
-                        &done.what,
-                        config.execution.max_added_tasks,
-                    )
-                    .unwrap_or_else(|e| {
-                        eprintln!("✗ tasks added by {}: {e:#}", done.run.id);
-                        super::added::Collected::default()
-                    });
-                    for a in &c.added {
-                        eprintln!("+ {} added by {} ({})", a.task, a.by_run, a.from_task);
-                    }
-                    for (file, why) in &c.refused {
-                        eprintln!("✗ task {file} from {} not added: {why}", done.run.id);
-                    }
-                    if !c.added.is_empty() {
-                        match contract::load_handover(project_root, handover) {
-                            Ok(new) => h = new,
-                            Err(e) => {
-                                failure.get_or_insert(e);
-                            }
+                if super::added::after_run(project_root, &done.run, &state) {
+                    match contract::load_handover(project_root, handover) {
+                        Ok(new) => h = new,
+                        Err(e) => {
+                            failure.get_or_insert(e);
                         }
                     }
                 }

@@ -84,6 +84,48 @@ pub fn brief(owned: bool, task: &str, dir: &Path, left: usize) -> String {
     )
 }
 
+/// After a run ended: collect the tasks it added when it is a verified
+/// task run, and say what was added or refused. Never fails the run.
+/// True when the handover gained a task.
+pub fn after_run(project_root: &Path, run: &Run, state: &super::record::RunState) -> bool {
+    if state.status != super::record::RunStatus::Verified {
+        return false;
+    }
+    let collected = (|| -> Result<Collected> {
+        let meta = run.meta()?;
+        if meta.kind != super::record::RunKind::Task {
+            return Ok(Collected::default());
+        }
+        let config = super::execute::load_config(project_root)?;
+        let h = super::contract::load_handover(
+            project_root,
+            &format!("{}/{}", meta.intake, meta.handover),
+        )?;
+        collect(
+            project_root,
+            &h,
+            run,
+            &meta.task,
+            config.execution.max_added_tasks,
+        )
+    })();
+    match collected {
+        Ok(c) => {
+            for a in &c.added {
+                eprintln!("+ {} added by {} ({})", a.task, a.by_run, a.from_task);
+            }
+            for (file, why) in &c.refused {
+                eprintln!("✗ task {file} from {} not added: {why}", run.id);
+            }
+            !c.added.is_empty()
+        }
+        Err(e) => {
+            eprintln!("✗ tasks added by {}: {e:#}", run.id);
+            false
+        }
+    }
+}
+
 /// What [`collect`] did with the files a run left.
 #[derive(Debug, Default)]
 pub struct Collected {
@@ -113,7 +155,19 @@ pub fn collect(
     }
     files.sort();
     let intake = Intake::open(project_root, &h.intake)?;
-    let _lock = crate::intake::review::lock(&intake)?;
+    // The user may be reviewing: wait for the intake rather than lose the
+    // tasks, which nothing would collect again.
+    let mut tries = 0;
+    let _lock = loop {
+        match crate::intake::review::lock(&intake) {
+            Ok(l) => break l,
+            Err(_) if tries < 60 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let handover = &h.manifest.id;
     let earlier = list(&intake, handover)?;
     let mut out = Collected::default();

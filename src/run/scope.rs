@@ -190,30 +190,103 @@ fn affected(graph: &BTreeMap<String, Package>, changed: &[String]) -> Vec<String
     out.into_iter().collect()
 }
 
+/// One failing test and the package it failed in (Go); the package is
+/// empty where the output does not say. Two packages often hold a test of
+/// the same name (`TestNew`): only the pair says it is the same failure.
+pub type Failure = (String, String);
+
+/// The failures of a test run as [`Failure`]s: for Go read from `raw` —
+/// each `--- FAIL:` line belongs to the package whose `FAIL` line follows,
+/// and a package failing without one (a build error) is its own failure,
+/// named as the runner names it — for other languages `names` unqualified.
+pub fn failures(language: &str, raw: &str, names: &[String]) -> BTreeSet<Failure> {
+    if !is_go(language) {
+        return names.iter().map(|n| (String::new(), n.clone())).collect();
+    }
+    let mut out = BTreeSet::new();
+    let mut pending: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("--- FAIL: ") {
+            pending.push(rest.split_whitespace().next().unwrap_or(rest).to_string());
+        } else if let Some(rest) = t.strip_prefix("FAIL\t") {
+            let named = rest.split('\t').next().unwrap_or(rest).trim();
+            let pkg = named.split(" [").next().unwrap_or(named).to_string();
+            if pending.is_empty() {
+                out.insert((pkg.clone(), named.to_string()));
+            }
+            for n in pending.drain(..) {
+                out.insert((pkg.clone(), n));
+            }
+        } else if t.starts_with("ok ") || t.starts_with("ok\t") || t.starts_with("?   \t") {
+            pending.clear();
+        }
+    }
+    // Names the output gave no package for still count.
+    for n in pending {
+        out.insert((String::new(), n));
+    }
+    out
+}
+
+/// The test names of `now` all of whose failures also happened in
+/// `before`: what the baseline tolerates.
+pub fn tolerated(now: &BTreeSet<Failure>, before: &BTreeSet<Failure>) -> Vec<String> {
+    let mut names: BTreeMap<&str, bool> = BTreeMap::new();
+    for f in now {
+        let ok = before.contains(f);
+        names
+            .entry(f.1.as_str())
+            .and_modify(|all| *all &= ok)
+            .or_insert(ok);
+    }
+    names
+        .into_iter()
+        .filter(|(_, ok)| *ok)
+        .map(|(n, _)| n.to_string())
+        .collect()
+}
+
 /// What the test command did on a run's start commit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Baseline {
-    pub failed_names: Vec<String>,
+    pub failed: Vec<Failure>,
 }
 
-/// The named failures of `command` on `commit` — from the cache, or by
-/// running it in a throwaway detached worktree of `project_root`.
+/// The command to run on the baseline for `now`: for Go, `./...` of the
+/// test command replaced by just the packages failing now — the rest
+/// cannot tolerate anything; otherwise `command` as it is.
+fn baseline_command(config: &Config, command: &str, now: &BTreeSet<Failure>) -> String {
+    let pkgs: BTreeSet<&str> = now.iter().map(|f| f.0.as_str()).collect();
+    let test = &config.project.test_command;
+    if is_go(&config.project.language) && test.contains("./...") && !pkgs.contains("") {
+        let list: Vec<&str> = pkgs.into_iter().collect();
+        return test.replacen("./...", &list.join(" "), 1);
+    }
+    command.to_string()
+}
+
+/// The failures (`failures`) of the test command on `commit`, run for what
+/// fails now (`now`, from `command`) — from the cache, or by running it in
+/// a throwaway detached worktree of `project_root`.
 pub fn baseline_failures(
     project_root: &Path,
     run_id: &str,
     commit: &str,
     command: &str,
     config: &Config,
-) -> Result<Vec<String>> {
+    now: &BTreeSet<Failure>,
+) -> Result<BTreeSet<Failure>> {
+    let command = baseline_command(config, command, now);
     let cache = baseline_dir(project_root).join(format!(
-        "{commit}-{}.json",
-        &crate::intake::hash::sha256(command)[..16]
+        "{commit}-v2-{}.json",
+        &crate::intake::hash::sha256(&command)[..16]
     ));
     if let Some(b) = std::fs::read(&cache)
         .ok()
         .and_then(|b| serde_json::from_slice::<Baseline>(&b).ok())
     {
-        return Ok(b.failed_names);
+        return Ok(b.failed.into_iter().collect());
     }
     let dir = super::worktree::path_for(project_root, &format!("base-{run_id}"));
     let dir_s = dir.to_string_lossy().into_owned();
@@ -229,7 +302,7 @@ pub fn baseline_failures(
         .with_context(|| format!("check out {commit} to run the baseline"))?;
     }
     let result = crate::runner::run_with_language(
-        command,
+        &command,
         &dir,
         config.execution.test_timeout_secs,
         &config.project.language,
@@ -243,16 +316,21 @@ pub fn baseline_failures(
     if result.timed_out {
         anyhow::bail!("the baseline run timed out");
     }
+    let failed = if result.passed {
+        BTreeSet::new()
+    } else {
+        failures(
+            &config.project.language,
+            &result.raw_output,
+            &result.failed_names,
+        )
+    };
     let b = Baseline {
-        failed_names: if result.passed {
-            Vec::new()
-        } else {
-            result.failed_names
-        },
+        failed: failed.iter().cloned().collect(),
     };
     std::fs::create_dir_all(baseline_dir(project_root))?;
     crate::fs::write_atomic(&cache, &serde_json::to_vec(&b)?)?;
-    Ok(b.failed_names)
+    Ok(failed)
 }
 
 fn baseline_dir(project_root: &Path) -> PathBuf {
@@ -275,6 +353,53 @@ mod tests {
              ex.com/m\t/m\tfmt\n",
             root,
         )
+    }
+
+    #[test]
+    fn a_failure_is_its_package_and_its_name() {
+        let raw = "--- FAIL: TestNew (0.00s)\nFAIL\nFAIL\texample.com/a\t0.1s\n\
+                   ok  \texample.com/b\t0.1s\n\
+                   --- FAIL: TestNew (0.00s)\n    --- FAIL: TestNew/case (0.00s)\nFAIL\texample.com/c\t0.1s\n\
+                   FAIL\texample.com/d [build failed]\n";
+        let f = failures("go", raw, &[]);
+        let pair = |p: &str, n: &str| (p.to_string(), n.to_string());
+        assert_eq!(
+            f,
+            BTreeSet::from([
+                pair("example.com/a", "TestNew"),
+                pair("example.com/c", "TestNew"),
+                pair("example.com/c", "TestNew/case"),
+                pair("example.com/d", "example.com/d [build failed]"),
+            ])
+        );
+        // TestNew failed in a before, but in c it is new: not tolerated.
+        let before = BTreeSet::from([
+            pair("example.com/a", "TestNew"),
+            pair("example.com/d", "example.com/d [build failed]"),
+        ]);
+        assert_eq!(tolerated(&f, &before), ["example.com/d [build failed]"]);
+        assert_eq!(
+            failures("rust", "", &["t1".into()]),
+            BTreeSet::from([pair("", "t1")])
+        );
+    }
+
+    #[test]
+    fn the_baseline_runs_only_the_failing_packages() {
+        let config: Config = serde_yaml::from_str(
+            "project:\n  name: p\n  language: go\n  test_command: \"go test -count=1 ./...\"\n",
+        )
+        .unwrap();
+        let now = BTreeSet::from([
+            ("example.com/a".to_string(), "TestX".to_string()),
+            ("example.com/c".to_string(), "TestY".to_string()),
+        ]);
+        assert_eq!(
+            baseline_command(&config, "go test -count=1 x y z", &now),
+            "go test -count=1 example.com/a example.com/c"
+        );
+        let unknown = BTreeSet::from([(String::new(), "TestX".to_string())]);
+        assert_eq!(baseline_command(&config, "scoped", &unknown), "scoped");
     }
 
     #[test]

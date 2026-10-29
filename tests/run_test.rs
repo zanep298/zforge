@@ -2495,3 +2495,26 @@ fn added_tasks_are_capped_per_handover() {
         expect(&[("TASK-001", "verified"), ("TASK-002", "verified")])
     );
 }
+
+/// A task run on its own (`--task`) adds its tasks too.
+#[test]
+fn a_single_task_run_adds_its_tasks() {
+    let p = Project::with(3.0, 3, &[("TASK-001", "")], "sh test.sh");
+    std::fs::write(p.marks.join("extra.md"), task("TASK-900", "TASK-001")).unwrap();
+    p.stub(&per_task(
+        &p,
+        &format!(
+            "dir=$(sed -n 's/.*task file under `\\([^`]*\\)\\/`.*/\\1/p' {m}/prompt | head -1)\n\
+             mkdir -p \"$dir\" && cp {m}/extra.md \"$dir/a.md\"",
+            m = p.marks.display()
+        ),
+    ));
+    let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    assert!(
+        err(&out).contains("+ TASK-002 added by RUN-001 (TASK-001)"),
+        "{}",
+        err(&out)
+    );
+    assert!(p.root.join(".zforge/intakes/F/tasks/TASK-002.md").is_file());
+}

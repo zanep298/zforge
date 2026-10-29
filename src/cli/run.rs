@@ -284,6 +284,7 @@ fn start(root: &Path, run: &Run, background: bool) -> Result<()> {
     crate::process::catch_interrupts();
     let state = execute::execute(root, run)?;
     view::write(root, run, &state)?;
+    crate::run::added::after_run(root, run, &state);
     let line = match state.status {
         RunStatus::Verified => format!(
             "{} {} verified — branch {}, candidate {}, {} verification(s), ${:.2}",
