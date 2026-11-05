@@ -44,7 +44,8 @@ pub(crate) const EXECUTION_BLOCK: &str = "execution:
   # Run when a handover's loop ends, with ZFORGE_HANDOVER, ZFORGE_RESULT
   # (verified, stopped, interrupted, error) and ZFORGE_SUMMARY set.
   # A failing verification is compared with the same tests before the
-  # change; what failed there too is not counted. Off: only the known list.
+  # change; a test failing there the same way is not counted. A package that
+  # does not build or set up always is. Off: only the known list.
   # baseline_compare: false
   # How many ready tasks of a handover run at once, each in its worktree.
   # parallel: 3

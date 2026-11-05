@@ -13,8 +13,9 @@ current directory (this run's own git worktree) and nowhere else.
   read neighbouring files first. Suggestions in the solution may be
   replaced by an equivalent; binding decisions ("Binding decisions") may not.
 - Verification runs `{{test_command}}` in this directory, narrowed to the
-  packages your change touches and those that import them; a failure that
-  also fails before your change is not counted. Run the same tests
+  packages your change touches and those that import them; a test that
+  also fails the same way before your change is not counted, but a package
+  that does not build or set up always is. Run the same tests
   yourself before you finish (for Go, `go test` on the packages you
   changed and their importers): the task is done when they pass. Leave
   failures that were there before alone unless the task is about them. A
@@ -24,6 +25,9 @@ current directory (this run's own git worktree) and nowhere else.
 - Generated files (`Code generated … DO NOT EDIT`, ORM/query, swagger,
   proto, mocks) are regenerated with the project's command, never edited by
   hand.
+- A pass that changes no file is not the task's output: a reviewer is
+  asked whether the task was already met where it starts, and only its
+  approval counts. Never make a change only to have one.
 - End with a short summary: what changed, how each acceptance criterion is
   proven, assumptions made, anything you could not run.
 - Diagnose and fix failures yourself; do not ask the user how to debug.

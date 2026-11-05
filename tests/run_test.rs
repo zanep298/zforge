@@ -138,8 +138,9 @@ fn a_verified_run_seals_the_tested_tree_as_its_output() {
 }
 
 /// MOC-C TASK-002 AC-01 and AC-05: a dependent task starts from its
-/// dependency's sealed output. TASK-002's agent changes nothing, so its
-/// tests pass only because TASK-001's fix is where it starts.
+/// dependency's sealed output. TASK-002's agent changes no code (it leaves
+/// a note), so its tests pass only because TASK-001's fix is where it
+/// starts.
 #[test]
 fn a_dependent_task_starts_from_its_dependencys_output() {
     let p = Project::new(3.0, 3);
@@ -151,7 +152,7 @@ fn a_dependent_task_starts_from_its_dependencys_output() {
         .unwrap()
         .to_string();
 
-    p.stub(&format!("cat {FIXTURE}"));
+    p.stub(&format!("echo work > notes.txt\ncat {FIXTURE}"));
     let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-002"]);
     assert!(out.status.success(), "{}", err(&out));
 
@@ -984,7 +985,7 @@ fn an_integration_run_checks_the_leaf_output() {
     let p = Project::new(3.0, 3);
     p.stub(&fix_and_report());
     verify_task(&p, "TASK-001");
-    p.stub(&format!("cat {FIXTURE}"));
+    p.stub(&format!("echo work > notes.txt\ncat {FIXTURE}"));
     let leaf = verify_task(&p, "TASK-002");
     let calls = std::fs::read_to_string(p.marks.join("cwd"))
         .unwrap()
@@ -2202,6 +2203,191 @@ fn a_task_can_skip_the_review_the_project_asks_for() {
     assert_eq!(p.count("RUN-001", "review_started"), 0);
     assert_eq!(p.last("RUN-001")["event"], "verified");
     assert_eq!(p.agent_calls(), 1);
+}
+
+// ─── V153-001: a pass that changed nothing ──────────────────────────────────
+
+/// A stub that, called to code, runs `code`; called to review, answers
+/// `review`.
+fn code_then_review(p: &Project, code: &str, review: &str) -> String {
+    let result = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false,
+        "total_cost_usd": 0.01, "result": review,
+    });
+    format!(
+        "if head -1 {m}/prompt | grep -q '^# Review of leaf task'; then\n  \
+         printf '%s\\n' '{result}'\n  exit 0\nfi\n{code}",
+        m = p.marks.display(),
+        result = result.to_string().replace('\'', "'\\''"),
+    )
+}
+
+/// E-001 (RUN-160): the suite passes but the agent changed nothing. With
+/// review off a reviewer is still asked, and one that does not find the
+/// task already met keeps the run from being verified — so the task that
+/// depends on it never starts.
+#[test]
+fn a_pass_that_changed_nothing_is_not_verified() {
+    let p = Project::new(3.0, 2);
+    // The suite passes at the start: the bug is already fixed.
+    std::fs::write(p.root.join("lib.sh"), FIX).unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "fixed",
+    ]);
+    p.hand_over_again();
+    p.stub(&code_then_review(
+        &p,
+        &format!("cat {FIXTURE}"),
+        "- internal/adapter: the gRPC adapter the contract asks for does not exist\nVERDICT: CHANGES",
+    ));
+    let out = p.zforge(&["run", "HANDOVER-002"]);
+    assert!(!out.status.success());
+    let run = p.last("RUN-001");
+    assert_eq!(run["event"], "failed", "{:?}", p.events("RUN-001"));
+    let failed: Vec<serde_json::Value> = p
+        .events("RUN-001")
+        .into_iter()
+        .filter(|e| e["event"] == "verify_failed")
+        .collect();
+    assert!(!failed.is_empty());
+    let first = failed[0]["failed_tests"].to_string();
+    assert!(first.contains("no change: "), "{first}");
+    assert!(first.contains("gRPC adapter"), "{first}");
+    assert_eq!(p.count("RUN-001", "verified"), 0);
+    // The reviewer was told nothing changed.
+    let reviews = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(reviews.contains("## Nothing changed") || p.count("RUN-001", "reviewed") > 0);
+    // TASK-002 depends on TASK-001: it never ran.
+    let runs = p.zforge(&["run", "list", "--json"]);
+    let runs: serde_json::Value = serde_json::from_slice(&runs.stdout).unwrap();
+    assert!(
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["meta"]["task"] != "TASK-002"),
+        "{runs}"
+    );
+}
+
+/// An empty commit changes nothing either.
+#[test]
+fn an_empty_commit_is_no_change() {
+    let p = Project::new(3.0, 1);
+    std::fs::write(p.root.join("lib.sh"), FIX).unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "fixed",
+    ]);
+    p.hand_over_again();
+    p.stub(&code_then_review(
+        &p,
+        &format!(
+            "git -c user.email=a@a -c user.name=a commit -q --allow-empty -m done\ncat {FIXTURE}"
+        ),
+        "VERDICT: CHANGES",
+    ));
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(!out.status.success());
+    assert_eq!(p.count("RUN-001", "verified"), 0);
+    assert_eq!(p.count("RUN-001", "review_started"), 1);
+}
+
+/// A task already met at its start: nothing to change, and the reviewer
+/// confirms it — verified as a no-op, review off or not, and shown so.
+#[test]
+fn a_task_already_met_is_verified_as_a_no_op_after_a_review() {
+    let p = Project::new(3.0, 2);
+    std::fs::write(p.root.join("lib.sh"), FIX).unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "fixed",
+    ]);
+    p.hand_over_again();
+    p.stub(&code_then_review(
+        &p,
+        &format!("cat {FIXTURE}"),
+        "- lib.sh: add already sums; AC-01 holds (sh test.sh)\nVERDICT: APPROVE",
+    ));
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(
+        out.status.success(),
+        "{}\n{:?}",
+        err(&out),
+        p.events("RUN-001")
+    );
+    let verified = p.last("RUN-001");
+    assert_eq!(verified["event"], "verified");
+    assert_eq!(verified["evidence"]["changed_files"], 0);
+    assert_eq!(verified["evidence"]["review"]["status"], "approved");
+    let prompt = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(prompt.contains("## Nothing changed"), "{prompt}");
+    let status = p.zforge(&["run", "status", "RUN-001"]);
+    let text = String::from_utf8_lossy(&status.stdout).into_owned();
+    assert!(text.contains("change: none"), "{text}");
+}
+
+/// V153-003: a verified pass says what it rested on; a run verified before
+/// that was recorded says its evidence is unknown, not clean.
+#[test]
+fn a_verified_run_shows_its_evidence() {
+    let p = Project::new(3.0, 2);
+    p.stub(&fix_and_report());
+    let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let verified = p.last("RUN-001");
+    assert_eq!(
+        verified["evidence"]["commands"],
+        serde_json::json!(["sh test.sh"])
+    );
+    assert_eq!(verified["evidence"]["review"]["status"], "skipped");
+    let text =
+        String::from_utf8_lossy(&p.zforge(&["run", "status", "RUN-001"]).stdout).into_owned();
+    assert!(text.contains("verified by `sh test.sh` (whole)"), "{text}");
+    assert!(
+        text.contains("review: skipped (execution.review is off)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("tests: every test the command ran passed"),
+        "{text}"
+    );
+    let json = status_json(&p, "RUN-001");
+    assert_eq!(json["state"]["evidence"]["review"]["status"], "skipped");
+
+    // The same record as an older zforge wrote it.
+    let events = p.run_dir("RUN-001").join("events.jsonl");
+    let text = std::fs::read_to_string(&events).unwrap();
+    let old: Vec<String> = text
+        .lines()
+        .map(|l| {
+            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+            v.as_object_mut().unwrap().remove("evidence");
+            v.to_string()
+        })
+        .collect();
+    std::fs::write(&events, old.join("\n") + "\n").unwrap();
+    let text =
+        String::from_utf8_lossy(&p.zforge(&["run", "status", "RUN-001"]).stdout).into_owned();
+    assert!(text.contains("evidence: unknown"), "{text}");
 }
 
 /// Before its first attempt the code agent is told which tests it may not

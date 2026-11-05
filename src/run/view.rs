@@ -5,7 +5,7 @@
 //! nothing.
 
 use super::feature::{FeatureState, Progress};
-use super::record::{Run, RunEvent, RunMeta, RunState};
+use super::record::{Evidence, ReviewEvidence, Run, RunEvent, RunMeta, RunState, RunStatus};
 use anyhow::Result;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -158,12 +158,14 @@ pub fn event_line(e: &RunEvent) -> String {
             candidate,
             commit,
             tests_changed,
+            evidence,
             ..
         } => format!(
-            "{t} verified — candidate {}{}{}",
+            "{t} verified — candidate {}{}{}{}",
             short(candidate),
             output_note(commit.as_deref()),
-            tests_note(tests_changed)
+            tests_note(tests_changed),
+            evidence_note(evidence.as_ref())
         ),
         RunEvent::VerifyFailed {
             candidate,
@@ -285,6 +287,9 @@ pub fn summary(meta: &RunMeta, state: &RunState) -> String {
     if let Some(o) = &state.output {
         let _ = writeln!(out, "  output {o} on {}", meta.branch);
     }
+    for line in evidence_lines(state) {
+        let _ = writeln!(out, "  {line}");
+    }
     if let Some(r) = &meta.retry_of {
         let _ = writeln!(out, "  retry of {r}");
     }
@@ -320,6 +325,99 @@ fn contract_files(project_root: &Path, meta: &RunMeta) -> Vec<String> {
         .collect()
 }
 
+/// What a pass excused or left unchecked, in one clause (V153-003).
+fn evidence_note(evidence: Option<&Evidence>) -> String {
+    let Some(e) = evidence else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    if e.no_op() {
+        parts.push("no change, the review found the task already met".to_string());
+    }
+    if !e.baseline_tolerated.is_empty() {
+        parts.push(format!(
+            "failing before the change too: {}",
+            e.baseline_tolerated.join(", ")
+        ));
+    }
+    if !e.not_checked.is_empty() {
+        parts.push(format!("not checked: {}", e.not_checked.join(", ")));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", parts.join("; "))
+    }
+}
+
+/// The evidence lines of a verified run's summary (V153-003): what was run,
+/// what was excused or left unchecked, the review and the change. A run
+/// verified before it was recorded says so instead of looking clean.
+pub fn evidence_lines(state: &RunState) -> Vec<String> {
+    if state.status != RunStatus::Verified {
+        return Vec::new();
+    }
+    if let Some(from) = &state.reused_from {
+        return vec![format!("evidence: as recorded on {from}")];
+    }
+    let Some(e) = &state.evidence else {
+        return vec!["evidence: unknown (verified before zforge recorded it)".to_string()];
+    };
+    let mut out = Vec::new();
+    let scope = if e.packages.is_empty() {
+        "whole".to_string()
+    } else {
+        format!(
+            "narrowed to {} package(s) the change reaches",
+            e.packages.len()
+        )
+    };
+    for c in &e.commands {
+        out.push(format!("verified by `{c}` ({scope})"));
+    }
+    let known: Vec<&String> = state
+        .tolerated
+        .iter()
+        .filter(|t| !e.baseline_tolerated.contains(t))
+        .collect();
+    if known.is_empty() && e.baseline_tolerated.is_empty() && e.not_checked.is_empty() {
+        out.push("tests: every test the command ran passed".to_string());
+    }
+    if !known.is_empty() {
+        out.push(format!(
+            "tests: known failures not counted: {}",
+            known
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !e.baseline_tolerated.is_empty() {
+        out.push(format!(
+            "tests: failing the same way before the change, not counted: {}",
+            e.baseline_tolerated.join(", ")
+        ));
+    }
+    if !e.not_checked.is_empty() {
+        out.push(format!(
+            "not checked (tests never ran; on the known-failure list): {}",
+            e.not_checked.join(", ")
+        ));
+    }
+    out.push(match &e.review {
+        ReviewEvidence::Approved { why } => format!("review: approved ({why})"),
+        ReviewEvidence::Skipped { why } => format!("review: skipped ({why})"),
+        ReviewEvidence::Unknown => "review: unknown".to_string(),
+    });
+    match e.changed_files {
+        Some(0) => out.push("change: none — the review found the task already met".to_string()),
+        Some(n) => out.push(format!("change: {n} file(s) since the task started")),
+        None => {}
+    }
+    out
+}
+
 /// The protected tests a pass updated (`tasks: agent`), for the reader.
 fn tests_note(tests: &[String]) -> String {
     match tests {
@@ -337,12 +435,14 @@ fn verifications(events: &[RunEvent]) -> Vec<String> {
                 candidate,
                 commit,
                 tests_changed,
+                evidence,
                 ..
             } => Some(format!(
-                "passed — candidate {}{}{}",
+                "passed — candidate {}{}{}{}",
                 short(candidate),
                 output_note(commit.as_deref()),
-                tests_note(tests_changed)
+                tests_note(tests_changed),
+                evidence_note(evidence.as_ref())
             )),
             RunEvent::VerifyFailed {
                 candidate,

@@ -316,9 +316,12 @@ pub fn err(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// Fix `lib.sh` and leave a file of its own (`agent-<pid>.log`, so outputs
+/// merged together never conflict on it), so a task starting where `lib.sh`
+/// is already fixed still changes something (V153-001).
 pub fn fix_and_report() -> String {
     format!(
-        "printf '{}' > lib.sh\ncat {FIXTURE}",
+        "printf '{}' > lib.sh\necho \"$$\" > \"agent-$$.log\"\ncat {FIXTURE}",
         FIX.trim_end().replace('%', "%%") + "\\n"
     )
 }

@@ -452,6 +452,7 @@ mod tests {
                 tolerated: Vec::new(),
                 known_passing: Vec::new(),
                 tests_changed: Vec::new(),
+                evidence: None,
             },
         ])
     }

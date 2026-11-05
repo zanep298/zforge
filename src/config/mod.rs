@@ -173,8 +173,9 @@ pub struct ExecutionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_command: Option<String>,
     /// A failing verification is compared with the same command on the
-    /// run's start commit (`run::scope::baseline_failures`): what fails
-    /// there too is not the run's, and is tolerated.
+    /// run's start commit (`run::scope::baseline_failures`): a test failing
+    /// there the same way is not the run's, and is tolerated; a package
+    /// whose tests never ran never is (`run::scope::judge`).
     #[serde(default = "default_true")]
     pub baseline_compare: bool,
     /// How many ready tasks of a handover run at once (`run::feature_ops`).

@@ -14,7 +14,10 @@
 //! nothing.
 
 use super::contract::{self, Contract};
-use super::record::{self, Run, RunEvent, RunKind, RunMeta, RunState, RunStatus, Start};
+use super::record::{
+    self, Evidence, ReviewEvidence, Run, RunEvent, RunKind, RunMeta, RunState, RunStatus, Start,
+};
+use super::scope::judge;
 use super::worktree;
 use crate::config::Config;
 use crate::orchestrator::agent_args::{named_agent_for, NamedAgent};
@@ -30,6 +33,9 @@ use std::path::{Path, PathBuf};
 pub const RUNNER: &str = "claude";
 /// Lines of test output handed back to the agent after a failed verification.
 const FEEDBACK_LINES: usize = 60;
+/// Prefix of a `verify_failed` entry for a pass that changed nothing
+/// since the task started and that no review found already met (V153-001).
+pub const NO_CHANGE: &str = "no change: ";
 
 /// Why a run stopped before the verifier loop finished.
 #[derive(Debug)]
@@ -399,47 +405,23 @@ fn work(
         );
         interrupted()?;
         let result = result?;
-        // What fails on the start commit too is not this run's.
-        let mut known = contract.manifest.known_failures.clone();
-        if config.execution.baseline_compare
-            && !result.passed
-            && !result.timed_out
-            && !result.failed_names.is_empty()
-        {
-            let now = super::scope::failures(
-                &config.project.language,
-                &result.raw_output,
-                &result.failed_names,
-            );
-            match super::scope::baseline_failures(
-                project_root,
-                &run.id,
-                &start,
-                &scoped.command,
-                config,
-                &now,
-            ) {
-                Ok(before) => {
-                    let new: Vec<String> = super::scope::tolerated(&now, &before)
-                        .into_iter()
-                        .filter(|t| !known.contains(t))
-                        .collect();
-                    if !new.is_empty() {
-                        eprintln!(
-                            "{}: {} failure(s) also fail before this change; not counted",
-                            run.id,
-                            new.len()
-                        );
-                    }
-                    known.extend(new);
-                }
-                Err(e) => eprintln!("warning: no baseline to compare with: {e:#}"),
-            }
-        }
+        let judged = judge(
+            project_root,
+            &run.id,
+            &start,
+            config,
+            &contract.manifest.known_failures,
+            &scoped,
+            &result,
+        );
+        let known = judged.known.clone();
         let candidate = crate::evidence::fingerprint(&work_dir)
             .hash()
             .map(String::from);
-        *last_output.borrow_mut() = result.raw_output.clone();
+        *last_output.borrow_mut() = match &judged.note {
+            Some(note) => format!("{}\n\n{note}", result.raw_output),
+            None => result.raw_output.clone(),
+        };
         // ONBOARD TASK-011: a non-zero exit still verifies when every
         // failing name the runner read is on the handover's pinned
         // known-failure list; unreadable output (no names at all) never
@@ -455,6 +437,10 @@ fn work(
         tolerance
             .known_passing
             .retain(|k| contract.manifest.known_failures.contains(k));
+        // A package whose tests never ran is not checked, not tolerated.
+        tolerance
+            .tolerated
+            .retain(|t| !judged.not_checked.contains(t));
         let outcome = VerifyOutcome {
             passed: tolerance.passes && !result.timed_out,
             total_tests: result.total_tests,
@@ -465,6 +451,7 @@ fn work(
         };
         match (outcome.passed, candidate) {
             (true, Some(candidate)) => {
+                let mut reviewed: Option<&str> = None;
                 let changed = guard
                     .changed(&work_dir, &start)
                     .map_err(|e| Halt::Failed(format!("could not check the tests: {e:#}")))?;
@@ -492,15 +479,35 @@ fn work(
                         ),
                     );
                 }
+                // A pass that changed nothing is not the task's output
+                // unless a reviewer finds the task already met (V153-001).
+                let files = super::output::changed(&work_dir, &start).map_err(|e| {
+                    Halt::Failed(format!("could not tell what the work changed: {e:#}"))
+                })?;
+                let no_change = files.is_empty();
                 // A protected test left with fewer assertions is always
                 // reviewed.
-                if review || !weakened.fewer_assertions.is_empty() {
+                let why_review = if no_change {
+                    Some("nothing changed since the task started")
+                } else if !weakened.fewer_assertions.is_empty() {
+                    Some("a protected test has fewer assertions")
+                } else if review {
+                    Some(if contract.review.is_some() {
+                        "the task's review: true"
+                    } else {
+                        "execution.review"
+                    })
+                } else {
+                    None
+                };
+                if let Some(why) = why_review {
                     let prompt = contract.review_prompt_with(
                         &start,
                         &config.project.test_command,
                         &knowledge,
                         &weakened,
                         &changed,
+                        no_change,
                     );
                     let verdict = super::review::review(
                         &Call {
@@ -519,6 +526,26 @@ fn work(
                         &candidate,
                     )?;
                     interrupted()?;
+                    if !verdict.approved && no_change {
+                        let mut failed =
+                            vec![format!("{NO_CHANGE}nothing changed since the task started")];
+                        failed.extend(verdict.findings.iter().map(|f| format!("review: {f}")));
+                        return refused_pass(
+                            run,
+                            &last_output,
+                            outcome,
+                            candidate,
+                            failed,
+                            format!(
+                                "The tests passed, but you changed no file since this task \
+                                 started, and the review did not find the task already met:\n{}\n\n\
+                                 Make the change the contract asks for. If it cannot be made \
+                                 within the contract, write a change request instead.",
+                                bullets(&verdict.findings)
+                            ),
+                        );
+                    }
+                    reviewed = Some(why);
                     if !verdict.approved {
                         return refused_pass(
                             run,
@@ -546,6 +573,16 @@ fn work(
                 let commit = super::output::seal(&work_dir, &message, &candidate).map_err(|e| {
                     Halt::Failed(format!("tests passed but the output was not sealed: {e:#}"))
                 })?;
+                let review = match reviewed {
+                    Some(why) => ReviewEvidence::Approved { why: why.into() },
+                    None => ReviewEvidence::Skipped {
+                        why: if contract.review == Some(false) {
+                            "the task's review: false".into()
+                        } else {
+                            "execution.review is off".into()
+                        },
+                    },
+                };
                 run.append(&RunEvent::Verified {
                     at: Utc::now(),
                     candidate,
@@ -553,6 +590,14 @@ fn work(
                     tolerated: tolerance.tolerated,
                     known_passing: tolerance.known_passing,
                     tests_changed: changed.clone(),
+                    evidence: Some(Evidence {
+                        commands: vec![scoped.command.clone()],
+                        packages: scoped.packages.clone(),
+                        baseline_tolerated: judged.baseline_tolerated.clone(),
+                        not_checked: judged.not_checked.clone(),
+                        changed_files: Some(files.len()),
+                        review,
+                    }),
                 })?;
             }
             (true, None) => {
@@ -563,6 +608,7 @@ fn work(
             }
             (false, candidate) => {
                 let mut failed_tests = result.failed_names.clone();
+                failed_tests.extend(judged.note.clone());
                 if result.timed_out {
                     failed_tests.push(format!(
                         "(test suite timed out after {}s; raise execution.test_timeout_secs)",

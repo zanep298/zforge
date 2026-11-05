@@ -13,9 +13,13 @@
 //! fails with named failures, the same command runs once on the run's
 //! start commit in a throwaway detached worktree, cached by commit and
 //! command under `.zforge/runs/.baseline/`. A failure that also fails there
-//! is not the run's: it is tolerated like a known failure. A failure the
-//! baseline cannot name (a build error, unreadable output) is never
-//! tolerated.
+//! is not the run's: it is tolerated like a known failure — for Go only
+//! when the same test failed in the same package with the same signature
+//! (its first assertion line, [`observe`]). A failure the baseline cannot
+//! name (unreadable output) is never tolerated, and neither is a package
+//! whose tests never ran (a build or setup failure, a TestMain exit —
+//! [`is_package_failure`]): failing before the change too does not show
+//! its tests pass (V153-002).
 
 use super::git;
 use crate::config::{Config, TestScope};
@@ -195,46 +199,186 @@ fn affected(graph: &BTreeMap<String, Package>, changed: &[String]) -> Vec<String
 /// the same name (`TestNew`): only the pair says it is the same failure.
 pub type Failure = (String, String);
 
+/// What failed in one run of the test command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Observed {
+    pub failed: BTreeSet<Failure>,
+    /// Go: each failing test's signature — its first assertion line
+    /// (`<file>.go:<n>: <message>`) without the line number, with
+    /// testify's `Error:` line when the message is on it. Absent where the
+    /// output shows none.
+    pub signatures: BTreeMap<Failure, String>,
+}
+
+impl Observed {
+    /// The packages whose tests never ran ([`is_package_failure`]).
+    pub fn package_failures(&self) -> impl Iterator<Item = &Failure> {
+        self.failed.iter().filter(|f| is_package_failure(f))
+    }
+}
+
+/// A failure of a whole package rather than of a test: a build or setup
+/// failure, a TestMain exit. The runner names it `<pkg>` or
+/// `<pkg> [<what> failed]`. Its tests never ran, so nothing about them is
+/// known — never a failure the baseline can tolerate.
+pub fn is_package_failure(f: &Failure) -> bool {
+    !f.0.is_empty() && (f.1 == f.0 || f.1.starts_with(&format!("{} [", f.0)))
+}
+
 /// The failures of a test run as [`Failure`]s: for Go read from `raw` —
 /// each `--- FAIL:` line belongs to the package whose `FAIL` line follows,
 /// and a package failing without one (a build error) is its own failure,
 /// named as the runner names it — for other languages `names` unqualified.
 pub fn failures(language: &str, raw: &str, names: &[String]) -> BTreeSet<Failure> {
+    observe(language, raw, names).failed
+}
+
+/// [`failures`] with each Go failure's signature.
+pub fn observe(language: &str, raw: &str, names: &[String]) -> Observed {
     if !is_go(language) {
-        return names.iter().map(|n| (String::new(), n.clone())).collect();
+        return Observed {
+            failed: names.iter().map(|n| (String::new(), n.clone())).collect(),
+            signatures: BTreeMap::new(),
+        };
     }
-    let mut out = BTreeSet::new();
-    let mut pending: Vec<String> = Vec::new();
+    let mut out = Observed::default();
+    // Failing tests waiting for their package's `FAIL` line, each with the
+    // signature read after its `--- FAIL:` line (plain `go test`).
+    let mut pending: Vec<(String, Option<String>)> = Vec::new();
+    // `go test -v` prints a test's messages under its `=== RUN` line,
+    // before its `--- FAIL:` line.
+    let mut running: Option<String> = None;
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    // Where the next message line goes, and whether it still wants
+    // testify's `Error:` line.
+    let mut after_fail: Option<usize> = None;
+    let mut open: Option<Target> = None;
     for line in raw.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("--- FAIL: ") {
-            pending.push(rest.split_whitespace().next().unwrap_or(rest).to_string());
+            pending.push((
+                rest.split_whitespace().next().unwrap_or(rest).to_string(),
+                None,
+            ));
+            after_fail = Some(pending.len() - 1);
+            open = None;
+        } else if t.starts_with("--- ") {
+            after_fail = None;
+            open = None;
+        } else if let Some(rest) = t.strip_prefix("=== ") {
+            after_fail = None;
+            open = None;
+            let mut words = rest.split_whitespace();
+            if let (Some("RUN" | "CONT" | "NAME"), Some(name)) = (words.next(), words.next()) {
+                running = Some(name.to_string());
+            }
         } else if let Some(rest) = t.strip_prefix("FAIL\t") {
             let named = rest.split('\t').next().unwrap_or(rest).trim();
             let pkg = named.split(" [").next().unwrap_or(named).to_string();
             if pending.is_empty() {
-                out.insert((pkg.clone(), named.to_string()));
+                out.failed.insert((pkg.clone(), named.to_string()));
             }
-            for n in pending.drain(..) {
-                out.insert((pkg.clone(), n));
+            for (n, sig) in pending.drain(..) {
+                let f = (pkg.clone(), n);
+                if let Some(sig) = sig.or_else(|| seen.get(&f.1).cloned()) {
+                    out.signatures.insert(f.clone(), sig);
+                }
+                out.failed.insert(f);
             }
+            seen.clear();
+            (running, after_fail, open) = (None, None, None);
         } else if t.starts_with("ok ") || t.starts_with("ok\t") || t.starts_with("?   \t") {
             pending.clear();
+            seen.clear();
+            (running, after_fail, open) = (None, None, None);
+        } else if let Some(rest) = open.as_ref().and_then(|_| t.strip_prefix("Error:")) {
+            let rest = normalize(rest.trim());
+            match open.take() {
+                Some(Target::Pending(i)) => {
+                    if let Some(s) = pending[i].1.as_mut() {
+                        s.push(' ');
+                        s.push_str(&rest);
+                    }
+                }
+                Some(Target::Seen(n)) => {
+                    if let Some(s) = seen.get_mut(&n) {
+                        s.push(' ');
+                        s.push_str(&rest);
+                    }
+                }
+                None => {}
+            }
+        } else if let Some((sig, empty)) = signature(t) {
+            if let Some(i) = after_fail.filter(|&i| pending[i].1.is_none()) {
+                pending[i].1 = Some(sig);
+                open = empty.then_some(Target::Pending(i));
+            } else if let Some(n) = running.as_ref().filter(|n| !seen.contains_key(*n)) {
+                seen.insert(n.clone(), sig);
+                open = empty.then(|| Target::Seen(n.clone()));
+            }
         }
     }
     // Names the output gave no package for still count.
-    for n in pending {
-        out.insert((String::new(), n));
+    for (n, _) in pending {
+        out.failed.insert((String::new(), n));
     }
     out
 }
 
+/// Where a testify `Error:` line completes a signature.
+enum Target {
+    Pending(usize),
+    Seen(String),
+}
+
+/// A Go test message line `<file>.go:<n>: <message>` as a signature —
+/// `<file>.go: <message>` — and whether its message is empty (testify puts
+/// it on a later `Error:` line).
+fn signature(line: &str) -> Option<(String, bool)> {
+    let at = line.find(".go:")?;
+    let file = &line[..at + 3];
+    if file.contains(char::is_whitespace) {
+        return None;
+    }
+    let rest = &line[at + 4..];
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let message = rest[digits..].strip_prefix(':')?;
+    if digits == 0 {
+        return None;
+    }
+    let message = normalize(message.trim());
+    let empty = message.is_empty();
+    Some((format!("{file}: {message}"), empty))
+}
+
+/// A message with what differs from run to run for the same failure —
+/// pointer addresses — taken out.
+fn normalize(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(at) = rest.find("0x") {
+        out.push_str(&rest[..at]);
+        let hex = rest[at + 2..]
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(rest.len() - at - 2);
+        out.push_str(if hex > 0 { "0x…" } else { "0x" });
+        rest = &rest[at + 2 + hex..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The test names of `now` all of whose failures also happened in
-/// `before`: what the baseline tolerates.
-pub fn tolerated(now: &BTreeSet<Failure>, before: &BTreeSet<Failure>) -> Vec<String> {
+/// `before`, the same way where both show how: what the baseline
+/// tolerates. A package whose tests never ran is never among them.
+pub fn tolerated(now: &Observed, before: &Observed) -> Vec<String> {
     let mut names: BTreeMap<&str, bool> = BTreeMap::new();
-    for f in now {
-        let ok = before.contains(f);
+    for f in &now.failed {
+        let same = match (now.signatures.get(f), before.signatures.get(f)) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        let ok = !is_package_failure(f) && before.failed.contains(f) && same;
         names
             .entry(f.1.as_str())
             .and_modify(|all| *all &= ok)
@@ -251,13 +395,15 @@ pub fn tolerated(now: &BTreeSet<Failure>, before: &BTreeSet<Failure>) -> Vec<Str
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Baseline {
     pub failed: Vec<Failure>,
+    #[serde(default)]
+    pub signatures: Vec<(Failure, String)>,
 }
 
 /// The command to run on the baseline for `now`: for Go, `./...` of the
 /// test command replaced by just the packages failing now — the rest
 /// cannot tolerate anything; otherwise `command` as it is.
-fn baseline_command(config: &Config, command: &str, now: &BTreeSet<Failure>) -> String {
-    let pkgs: BTreeSet<&str> = now.iter().map(|f| f.0.as_str()).collect();
+fn baseline_command(config: &Config, command: &str, now: &Observed) -> String {
+    let pkgs: BTreeSet<&str> = now.failed.iter().map(|f| f.0.as_str()).collect();
     let test = &config.project.test_command;
     if is_go(&config.project.language) && test.contains("./...") && !pkgs.contains("") {
         let list: Vec<&str> = pkgs.into_iter().collect();
@@ -275,18 +421,21 @@ pub fn baseline_failures(
     commit: &str,
     command: &str,
     config: &Config,
-    now: &BTreeSet<Failure>,
-) -> Result<BTreeSet<Failure>> {
+    now: &Observed,
+) -> Result<Observed> {
     let command = baseline_command(config, command, now);
     let cache = baseline_dir(project_root).join(format!(
-        "{commit}-v2-{}.json",
+        "{commit}-v3-{}.json",
         &crate::intake::hash::sha256(&command)[..16]
     ));
     if let Some(b) = std::fs::read(&cache)
         .ok()
         .and_then(|b| serde_json::from_slice::<Baseline>(&b).ok())
     {
-        return Ok(b.failed.into_iter().collect());
+        return Ok(Observed {
+            failed: b.failed.into_iter().collect(),
+            signatures: b.signatures.into_iter().collect(),
+        });
     }
     let dir = super::worktree::path_for(project_root, &format!("base-{run_id}"));
     let dir_s = dir.to_string_lossy().into_owned();
@@ -316,21 +465,120 @@ pub fn baseline_failures(
     if result.timed_out {
         anyhow::bail!("the baseline run timed out");
     }
-    let failed = if result.passed {
-        BTreeSet::new()
+    let observed = if result.passed {
+        Observed::default()
     } else {
-        failures(
+        observe(
             &config.project.language,
             &result.raw_output,
             &result.failed_names,
         )
     };
     let b = Baseline {
-        failed: failed.iter().cloned().collect(),
+        failed: observed.failed.iter().cloned().collect(),
+        signatures: observed
+            .signatures
+            .iter()
+            .map(|(f, s)| (f.clone(), s.clone()))
+            .collect(),
     };
     std::fs::create_dir_all(baseline_dir(project_root))?;
     crate::fs::write_atomic(&cache, &serde_json::to_vec(&b)?)?;
-    Ok(failed)
+    Ok(observed)
+}
+
+/// How a failing test run is judged against its start commit and the
+/// pinned known-failure list (V153-002) — the same for a task run and an
+/// integration run's test command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Judged {
+    /// The names [`super::known_failures::evaluate`] may excuse: the pinned
+    /// list, less the package failures it may not excuse, plus the tests
+    /// failing the same way on the start commit.
+    pub known: Vec<String>,
+    /// Tests excused because they fail the same way on the start commit.
+    pub baseline_tolerated: Vec<String>,
+    /// Package failures the pinned list excuses: their tests never ran, so
+    /// they are not checked — which is not passed.
+    pub not_checked: Vec<String>,
+    /// Why a package failure still counts, for the agent and the record.
+    pub note: Option<String>,
+}
+
+/// Judge `result` of `verify` on a tree started at `start`, `pinned` the
+/// handover's known-failure list. A package whose tests never ran
+/// ([`is_package_failure`]) is never excused by the start commit; the
+/// pinned list excuses it only when the command was not narrowed to the
+/// change's reach (`verify.packages` empty) — then it is not checked. In
+/// the reach it always counts.
+pub fn judge(
+    project_root: &Path,
+    run_id: &str,
+    start: &str,
+    config: &Config,
+    pinned: &[String],
+    verify: &Verify,
+    result: &crate::runner::TestResult,
+) -> Judged {
+    let mut j = Judged {
+        known: pinned.to_vec(),
+        ..Judged::default()
+    };
+    if result.passed || result.timed_out || result.failed_names.is_empty() {
+        return j;
+    }
+    let now = observe(
+        &config.project.language,
+        &result.raw_output,
+        &result.failed_names,
+    );
+    let narrowed = !verify.packages.is_empty();
+    let mut counted: Vec<String> = Vec::new();
+    for f in now.package_failures() {
+        if !narrowed && pinned.contains(&f.1) {
+            j.not_checked.push(f.1.clone());
+        } else {
+            j.known.retain(|k| k != &f.1);
+            counted.push(f.1.clone());
+        }
+    }
+    let tests_failed = now.failed.iter().any(|f| !is_package_failure(f));
+    if config.execution.baseline_compare && tests_failed {
+        match baseline_failures(project_root, run_id, start, &verify.command, config, &now) {
+            Ok(before) => {
+                let new: Vec<String> = tolerated(&now, &before)
+                    .into_iter()
+                    .filter(|t| !j.known.contains(t))
+                    .collect();
+                if !new.is_empty() {
+                    eprintln!(
+                        "{run_id}: {} failure(s) also fail the same way before this change; not counted",
+                        new.len()
+                    );
+                }
+                j.baseline_tolerated = new.clone();
+                j.known.extend(new);
+            }
+            Err(e) => eprintln!("warning: no baseline to compare with: {e:#}"),
+        }
+    }
+    if !counted.is_empty() {
+        j.note = Some(if narrowed {
+            format!(
+                "(the tests of {} never ran — a build or setup failure — in code this change \
+                 reaches; failing before the change too does not excuse it)",
+                counted.join(", ")
+            )
+        } else {
+            format!(
+                "(the tests of {} never ran — a build or setup failure; failing before the \
+                 change too does not excuse it. If it is the environment's, record it at a \
+                 terminal with `zforge onboard baseline --known` and hand over again)",
+                counted.join(", ")
+            )
+        });
+    }
+    j
 }
 
 fn baseline_dir(project_root: &Path) -> PathBuf {
@@ -373,11 +621,30 @@ mod tests {
             ])
         );
         // TestNew failed in a before, but in c it is new: not tolerated.
+        // d did not build before either, but its tests never ran: a build
+        // failure is never the baseline's (V153-002).
         let before = BTreeSet::from([
             pair("example.com/a", "TestNew"),
             pair("example.com/d", "example.com/d [build failed]"),
         ]);
-        assert_eq!(tolerated(&f, &before), ["example.com/d [build failed]"]);
+        let now = observe("go", raw, &[]);
+        let before = Observed {
+            failed: before,
+            signatures: BTreeMap::new(),
+        };
+        assert!(tolerated(&now, &before).is_empty());
+        let old = observe(
+            "go",
+            "--- FAIL: TestNew (0.00s)\nFAIL\texample.com/c\t0.1s\n",
+            &[],
+        );
+        let only_old = observe(
+            "go",
+            "--- FAIL: TestNew (0.00s)\nFAIL\texample.com/a\t0.1s\n",
+            &[],
+        );
+        assert_eq!(tolerated(&only_old, &before), ["TestNew"]);
+        assert!(tolerated(&old, &before).is_empty());
         assert_eq!(
             failures("rust", "", &["t1".into()]),
             BTreeSet::from([pair("", "t1")])
@@ -390,16 +657,173 @@ mod tests {
             "project:\n  name: p\n  language: go\n  test_command: \"go test -count=1 ./...\"\n",
         )
         .unwrap();
-        let now = BTreeSet::from([
-            ("example.com/a".to_string(), "TestX".to_string()),
-            ("example.com/c".to_string(), "TestY".to_string()),
-        ]);
+        let now = Observed {
+            failed: BTreeSet::from([
+                ("example.com/a".to_string(), "TestX".to_string()),
+                ("example.com/c".to_string(), "TestY".to_string()),
+            ]),
+            signatures: BTreeMap::new(),
+        };
         assert_eq!(
             baseline_command(&config, "go test -count=1 x y z", &now),
             "go test -count=1 example.com/a example.com/c"
         );
-        let unknown = BTreeSet::from([(String::new(), "TestX".to_string())]);
+        let unknown = Observed {
+            failed: BTreeSet::from([(String::new(), "TestX".to_string())]),
+            signatures: BTreeMap::new(),
+        };
         assert_eq!(baseline_command(&config, "scoped", &unknown), "scoped");
+    }
+
+    fn pair(p: &str, n: &str) -> Failure {
+        (p.to_string(), n.to_string())
+    }
+
+    #[test]
+    fn a_package_whose_tests_never_ran_is_a_package_failure() {
+        assert!(is_package_failure(&pair(
+            "ex.com/d",
+            "ex.com/d [setup failed]"
+        )));
+        assert!(is_package_failure(&pair(
+            "ex.com/d",
+            "ex.com/d [build failed]"
+        )));
+        // A TestMain exit names the package alone.
+        assert!(is_package_failure(&pair("ex.com/d", "ex.com/d")));
+        assert!(!is_package_failure(&pair("ex.com/d", "TestD")));
+        assert!(!is_package_failure(&pair("", "TestD")));
+    }
+
+    /// E-002: the same 41 `[setup failed]` packages on both sides were
+    /// tolerated; now none is.
+    #[test]
+    fn a_setup_failure_on_the_baseline_too_is_never_tolerated() {
+        let raw = "# ex.com/m/a\nsetup failed: cannot find module\n\
+                   FAIL\tex.com/m/a [setup failed]\n\
+                   --- FAIL: TestOld (0.00s)\n    old_test.go:9: want 1\nFAIL\nFAIL\tex.com/m/b\t0.1s\n";
+        let now = observe("go", raw, &[]);
+        let before = now.clone();
+        assert_eq!(now.package_failures().count(), 1);
+        assert_eq!(tolerated(&now, &before), ["TestOld"]);
+    }
+
+    #[test]
+    fn a_failure_is_signed_by_its_first_assertion_line() {
+        let plain = "--- FAIL: TestA (0.00s)\n    a_test.go:12: got 0x1f2e, want nil\n    a_test.go:13: second\n\
+                     --- FAIL: TestB (0.00s)\n    --- FAIL: TestB/case (0.00s)\n        b_test.go:7: boom\n\
+                     FAIL\nFAIL\tex.com/p\t0.1s\n";
+        let o = observe("go", plain, &[]);
+        assert_eq!(
+            o.signatures[&pair("ex.com/p", "TestA")],
+            "a_test.go: got 0x…, want nil"
+        );
+        assert_eq!(
+            o.signatures[&pair("ex.com/p", "TestB/case")],
+            "b_test.go: boom"
+        );
+        // The parent prints nothing of its own.
+        assert!(!o.signatures.contains_key(&pair("ex.com/p", "TestB")));
+
+        // `go test -v` prints the message before the `--- FAIL:` line.
+        let verbose =
+            "=== RUN   TestA\n    a_test.go:40: got 0x9, want nil\n--- FAIL: TestA (0.00s)\n\
+                       === RUN   TestC\n--- PASS: TestC (0.00s)\nFAIL\nFAIL\tex.com/p\t0.1s\n";
+        let v = observe("go", verbose, &[]);
+        assert_eq!(
+            v.signatures[&pair("ex.com/p", "TestA")],
+            "a_test.go: got 0x…, want nil"
+        );
+
+        // testify puts the message on its `Error:` line.
+        let testify =
+            "--- FAIL: TestT (0.00s)\n    t_test.go:5: \n        \tError Trace:\t/x/t_test.go:5\n\
+                       \tError:      \tNot equal: 1 != 2\nFAIL\nFAIL\tex.com/p\t0.1s\n";
+        let t = observe("go", testify, &[]);
+        assert_eq!(
+            t.signatures[&pair("ex.com/p", "TestT")],
+            "t_test.go:  Not equal: 1 != 2"
+        );
+    }
+
+    #[test]
+    fn the_same_test_failing_another_way_is_not_tolerated() {
+        let at = |msg: &str| {
+            observe(
+                "go",
+                &format!(
+                    "--- FAIL: TestA (0.00s)\n    a_test.go:3: {msg}\nFAIL\nFAIL\tex.com/p\t0.1s\n"
+                ),
+                &[],
+            )
+        };
+        assert_eq!(tolerated(&at("want 1"), &at("want 1")), ["TestA"]);
+        assert!(tolerated(&at("nil pointer"), &at("want 1")).is_empty());
+        // Line numbers move with the code; that is the same failure.
+        let moved = observe(
+            "go",
+            "--- FAIL: TestA (0.00s)\n    a_test.go:30: want 1\nFAIL\nFAIL\tex.com/p\t0.1s\n",
+            &[],
+        );
+        assert_eq!(tolerated(&moved, &at("want 1")), ["TestA"]);
+        // No signature on one side: the pair decides, as before.
+        let bare = observe(
+            "go",
+            "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\tex.com/p\t0.1s\n",
+            &[],
+        );
+        assert_eq!(tolerated(&at("x"), &bare), ["TestA"]);
+    }
+
+    /// A package whose tests never ran: in the change's reach it always
+    /// counts; outside a narrowed command the pinned list may leave it
+    /// not checked; unlisted it counts, with how to record it.
+    #[test]
+    fn a_package_failure_is_excused_only_by_the_pinned_list_and_only_unnarrowed() {
+        let config: Config = serde_yaml::from_str(
+            "project:\n  name: p\n  language: go\n  test_command: \"go test ./...\"\n\
+             execution:\n  baseline_compare: false\n",
+        )
+        .unwrap();
+        let raw = "FAIL\tex.com/m/a [setup failed]\nok  \tex.com/m/b\t0.1s\nFAIL\n";
+        let result = crate::runner::parse_test_output(raw, "go");
+        let name = "ex.com/m/a [setup failed]".to_string();
+        let pinned = vec![name.clone()];
+        let at = |packages: Vec<String>, pinned: &[String]| {
+            let verify = Verify {
+                command: "go test ./...".into(),
+                packages,
+            };
+            judge(
+                Path::new("/nowhere"),
+                "RUN-1",
+                "HEAD",
+                &config,
+                pinned,
+                &verify,
+                &result,
+            )
+        };
+
+        let narrowed = at(vec!["ex.com/m/a".into()], &pinned);
+        assert!(narrowed.known.is_empty());
+        assert!(narrowed.not_checked.is_empty());
+        assert!(narrowed
+            .note
+            .unwrap()
+            .contains("in code this change reaches"));
+
+        let whole = at(Vec::new(), &pinned);
+        assert_eq!(whole.not_checked, std::slice::from_ref(&name));
+        assert_eq!(whole.known, std::slice::from_ref(&name));
+        assert!(whole.note.is_none());
+
+        let unlisted = at(Vec::new(), &[]);
+        assert!(unlisted.not_checked.is_empty());
+        assert!(unlisted
+            .note
+            .unwrap()
+            .contains("zforge onboard baseline --known"));
     }
 
     #[test]

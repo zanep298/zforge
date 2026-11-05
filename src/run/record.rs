@@ -155,6 +155,55 @@ pub struct Source {
     pub commit: String,
 }
 
+/// What a verified pass rested on (V153-003): enough to tell a clean pass
+/// from one with excused failures, packages left unchecked, a skipped
+/// review or no change at all.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Evidence {
+    /// The commands the verification ran, as run (a task's narrowed to
+    /// `packages`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+    /// The packages a task's test command was narrowed to
+    /// (`project.test_scope: affected`); empty when it ran whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
+    /// Failing tests excused because they fail the same way on the start
+    /// commit (`execution.baseline_compare`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baseline_tolerated: Vec<String>,
+    /// Packages whose tests never ran (a build or setup failure) that the
+    /// pinned known-failure list excuses outside the change's reach: not
+    /// checked, which is not passed (V153-002).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_checked: Vec<String>,
+    /// Files changed since the task started; `None` for an integration run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<usize>,
+    /// Whether the pass was reviewed, and why or why not.
+    pub review: ReviewEvidence,
+}
+
+impl Evidence {
+    /// Nothing changed since the task started and a review confirmed the
+    /// task was already met (V153-001).
+    pub fn no_op(&self) -> bool {
+        self.changed_files == Some(0)
+    }
+}
+
+/// Whether a verified pass was reviewed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ReviewEvidence {
+    /// A reviewer approved it; `why` says what asked for the review.
+    Approved { why: String },
+    /// No review ran; `why` says why not.
+    Skipped { why: String },
+    #[default]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum RunEvent {
@@ -211,6 +260,10 @@ pub enum RunEvent {
         /// one was left with fewer assertions. Empty otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tests_changed: Vec<String>,
+        /// What the pass rested on (V153-003). Absent on runs verified
+        /// before it was recorded: their evidence is unknown, never clean.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Evidence>,
     },
     /// A review of the passing work started (`execution.review`). In
     /// flight like an attempt; an older run's `allotted_usd` counts until
@@ -371,6 +424,10 @@ pub struct RunState {
     /// suggests dropping these from the known list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub known_passing: Vec<String>,
+    /// What the verified pass rested on; `None` before it was recorded and
+    /// for a reused run (the reused run holds it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -393,6 +450,7 @@ impl Default for RunState {
             reused_from: None,
             tolerated: Vec::new(),
             known_passing: Vec::new(),
+            evidence: None,
         }
     }
 }
@@ -470,6 +528,7 @@ impl RunState {
                 commit,
                 tolerated,
                 known_passing,
+                evidence,
                 ..
             } => {
                 if self.status != Verifying {
@@ -481,6 +540,7 @@ impl RunState {
                 next.output = commit.clone();
                 next.tolerated = tolerated.clone();
                 next.known_passing = known_passing.clone();
+                next.evidence = evidence.clone();
             }
             RunEvent::VerifyFailed { candidate, .. } => {
                 if self.status != Verifying {
@@ -742,6 +802,7 @@ pub(crate) mod tests {
                 tolerated: Vec::new(),
                 known_passing: Vec::new(),
                 tests_changed: Vec::new(),
+                evidence: None,
             },
         ];
         let mut s = RunState::default();
@@ -834,6 +895,7 @@ pub(crate) mod tests {
                 tolerated: Vec::new(),
                 known_passing: Vec::new(),
                 tests_changed: Vec::new(),
+                evidence: None,
             }
         );
         let written = serde_json::to_string(&e).unwrap();
@@ -911,6 +973,7 @@ pub(crate) mod tests {
                     tolerated: Vec::new(),
                     known_passing: Vec::new(),
                     tests_changed: Vec::new(),
+                    evidence: None,
                 })
                 .is_err(),
             "verified without verifying"

@@ -20,6 +20,15 @@ use std::path::{Path, PathBuf};
 
 const TEMPLATE: &str = include_str!("../../templates/contract.tmpl");
 const REVIEW_TEMPLATE: &str = include_str!("../../templates/review_contract.tmpl");
+/// `{{no_change}}` of the review prompt when the work changed nothing since
+/// the task started (V153-001): only a reviewer may say the task was
+/// already met, never the agent that did nothing.
+const NO_CHANGE: &str = "\n## Nothing changed\n\n\
+The agent changed no file since the task started: `git diff {{start}}` is \
+empty. Approve only if the code at that commit already meets every \
+acceptance criterion and the output the contract and the accepted stages \
+ask for exists there — name, for each criterion, the code and the test \
+that show it. Otherwise answer `VERDICT: CHANGES` with what is missing.\n";
 
 /// One pinned file, as accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -595,12 +604,21 @@ impl Contract {
         test_command: &str,
         knowledge: &select::Selection,
     ) -> String {
-        self.review_prompt_with(start, test_command, knowledge, &Default::default(), &[])
+        self.review_prompt_with(
+            start,
+            test_command,
+            knowledge,
+            &Default::default(),
+            &[],
+            false,
+        )
     }
 
     /// [`Contract::review_prompt`] for a task the runs own (the default):
     /// `changed` the protected tests the pass changed, `weakened` what
     /// `guard::Guard::weakened` found short of a failure.
+    /// `no_change`: the work changed nothing since the task started, and
+    /// the reviewer is asked whether the task was already met (V153-001).
     pub fn review_prompt_with(
         &self,
         start: &str,
@@ -608,6 +626,7 @@ impl Contract {
         knowledge: &select::Selection,
         weakened: &super::guard::Weakened,
         changed: &[String],
+        no_change: bool,
     ) -> String {
         REVIEW_TEMPLATE
             .replace(
@@ -615,6 +634,7 @@ impl Contract {
                 self.review_scope.as_deref().unwrap_or(""),
             )
             .replace("{{ownership}}\n", &self.ownership_block(weakened, changed))
+            .replace("{{no_change}}\n", if no_change { NO_CHANGE } else { "" })
             .replace("{{test_command}}", test_command)
             .replace("{{start}}", start)
             .replace("{{task_id}}", &self.task)
