@@ -1,6 +1,6 @@
 [package]
 name = "zforge"
-version = "1.5.2"
+version = "1.5.3"
 edition = "2021"
 description = "Human-reviewed AI development CLI: intake → review → handover, then agents code and verify each task in its own git worktree"
 license = "MIT"
