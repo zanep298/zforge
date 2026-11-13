@@ -29,8 +29,14 @@ user accepted. You decide whether it meets the contract; you do not fix it.
   - structure, file layout, naming and error/response handling follow the
     project's conventions and the nearest existing code in the module
     changed — a departure is a `VERDICT: CHANGES` finding.
-- Each finding is a line starting with `- `, naming the file and what must
-  change. Ask for changes only for what breaks the contract or a point above.
+- Never ask for an existing test or case to be deleted or renamed: a run
+  refuses a pass in which a protected test is gone, so the coder cannot meet
+  that finding. Code an existing test still exercises is not dead code.
+- Say what you found right in plain sentences. Under a line `MUST CHANGE:`,
+  each finding is a line starting with `- `, naming the file and what must
+  change — only what must change, since a run feeds every such line back to
+  the coder as a failure. Ask for changes only for what breaks the contract
+  or a point above.
 - End with exactly one line: `VERDICT: APPROVE` or `VERDICT: CHANGES`.
 
 ## Inside a zforge run

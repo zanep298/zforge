@@ -27,8 +27,10 @@ suite is green, not that the contract is met; check both.
 
 ## Expected Outputs
 
-Findings, one per line starting with `- `, each naming the file and what must
-change, then exactly one verdict line:
+What was checked and found right, in plain sentences. Then, when something
+must change, a line `MUST CHANGE:` and under it the findings, one per line
+starting with `- `, each naming the file and what must change — nothing that
+is already right. Then exactly one verdict line:
 
 ```
 VERDICT: APPROVE
@@ -50,6 +52,8 @@ VERDICT: CHANGES
 - [ ] Every binding decision is kept; choices under Autonomy are the implementer's
 - [ ] No test was weakened, skipped or deleted; an existing test changed only where
       the change makes its expectation obsolete
+- [ ] No finding asks for an existing test or case to be deleted or renamed — a run
+      refuses a pass in which a protected test is gone
 - [ ] No placeholder, dead code, debug output or silenced error in production paths
 - [ ] Structure, file layout, naming and error/response handling follow the
       project's conventions and the nearest existing code in the module

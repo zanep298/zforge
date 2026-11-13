@@ -298,6 +298,7 @@ mod tests {
         for rule in [
             "VERDICT: APPROVE",
             "VERDICT: CHANGES",
+            "MUST CHANGE:",
             "Binding decisions",
             "nearest existing code",
         ] {
@@ -309,6 +310,7 @@ mod tests {
         for rule in [
             "VERDICT: APPROVE",
             "VERDICT: CHANGES",
+            "MUST CHANGE:",
             "nearest existing code",
             "actually runs",
             "regenerated with the project's command",

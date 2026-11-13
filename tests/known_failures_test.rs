@@ -21,7 +21,12 @@ use run_project::*;
 /// handover (`HANDOVER-002`) pins that list against the updated baseline
 /// (TASK-006).
 fn known_project(known: &[&str], script: &str) -> Project {
-    let p = Project::with(3.0, 2, &[("TASK-001", "")], "sh test.sh");
+    known_project_with(known, script, "sh test.sh")
+}
+
+/// [`known_project`] with `integration` as the breakdown's check.
+fn known_project_with(known: &[&str], script: &str, integration: &str) -> Project {
+    let p = Project::with(3.0, 2, &[("TASK-001", "")], integration);
     std::fs::write(p.root.join("test.sh"), script).unwrap();
     p.git(&["add", "-A"]);
     p.git(&[
@@ -233,6 +238,47 @@ fn an_integration_failing_only_like_the_baseline_passes() {
         "{log}"
     );
     assert!(log.contains("TestA"), "{log}");
+}
+
+/// core-user-service RUN-177/183: the breakdown's own check runs the test
+/// program on fewer packages; the known failure its tasks were verified
+/// with does not fail the integration.
+#[test]
+fn an_integration_check_of_its_own_tolerates_the_pinned_known_failures() {
+    let p = known_project_with(
+        &["TestA"],
+        FAILS_TEST_A,
+        "```bash\nsh test.sh -count=1\n```",
+    );
+    p.stub(&format!("{WORK}cat {FIXTURE}"));
+    let out = p.zforge(&["run", "HANDOVER-002"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let integration = p.last("RUN-002");
+    assert_eq!(integration["event"], "verified");
+    assert_eq!(integration["tolerated"], serde_json::json!(["TestA"]));
+    let log = std::fs::read_to_string(p.run_dir("RUN-002").join("checks.log")).unwrap();
+    assert!(log.contains("known failures: TestA"), "{log}");
+}
+
+/// A failure that list does not name still fails it, and so does a line
+/// that runs more than the test program.
+#[test]
+fn an_integration_check_of_its_own_fails_on_anything_else() {
+    // With an argument, as the check runs it, TestLogin fails too.
+    let more = FAILS_TEST_A.replace(
+        "echo \"test result",
+        "[ -n \"$1\" ] && echo \"test TestLogin ... FAILED\"\necho \"test result",
+    );
+    for (script, check) in [
+        (more.as_str(), "sh test.sh -count=1"),
+        (FAILS_TEST_A, "sh test.sh && true"),
+    ] {
+        let p = known_project_with(&["TestA"], script, &format!("```bash\n{check}\n```"));
+        p.stub(&format!("{WORK}cat {FIXTURE}"));
+        let out = p.zforge(&["run", "HANDOVER-002"]);
+        assert!(!out.status.success(), "{check}");
+        assert_eq!(p.last("RUN-002")["event"], "failed", "{check}");
+    }
 }
 
 // ─── V153-002: a package whose tests never ran ──────────────────────────────

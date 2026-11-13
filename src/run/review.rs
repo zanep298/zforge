@@ -78,8 +78,20 @@ pub fn answer(stdout: &str) -> String {
         .unwrap_or_else(|| stdout.to_string())
 }
 
+/// The line a reviewer puts above what must change.
+const MUST_CHANGE: &str = "MUST CHANGE";
+
+/// `line` is the `MUST CHANGE:` line, however it is dressed (`## Must
+/// change`, `**MUST CHANGE:**`).
+fn is_must_change(line: &str) -> bool {
+    line.trim_matches(|c: char| c == '#' || c == '*' || c == ':' || c.is_whitespace())
+        .eq_ignore_ascii_case(MUST_CHANGE)
+}
+
 /// The verdict in an answer: its last `VERDICT:` line, with the `- `
-/// findings before it. No verdict is not an approval.
+/// findings before it — for `CHANGES`, only those under the last `MUST
+/// CHANGE:` line when the answer has one, so what the reviewer found right
+/// is not fed back as a failure. No verdict is not an approval.
 pub fn parse(answer: &str) -> Verdict {
     let lines: Vec<&str> = answer.lines().map(str::trim).collect();
     let Some(at) = lines
@@ -89,7 +101,14 @@ pub fn parse(answer: &str) -> Verdict {
         return Verdict::refused("the review gave no verdict");
     };
     let word = lines[at]["VERDICT:".len()..].trim().to_ascii_uppercase();
-    let findings: Vec<String> = lines[..at]
+    let from = match word.as_str() {
+        "CHANGES" => lines[..at]
+            .iter()
+            .rposition(|l| is_must_change(l))
+            .map_or(0, |i| i + 1),
+        _ => 0,
+    };
+    let findings: Vec<String> = lines[from..at]
         .iter()
         .filter_map(|l| l.strip_prefix("- "))
         .map(|f| f.trim().to_string())
@@ -130,6 +149,34 @@ mod tests {
             v.findings,
             ["src/a.rs: AC-02 has no test", "src/b.rs: debug print left"]
         );
+    }
+
+    /// RUN-196: 13 `- ` lines, 2 of them to fix — only those go back.
+    #[test]
+    fn changes_carry_only_what_must_change() {
+        let v = parse(
+            "- **Routes:** wired as D-3 requires.\n- AC-04: `TestJoinConcurrent`.\n\n\
+             MUST CHANGE:\n- docs/swagger: run `make gen-swagger`\n- openapi.yaml: add the paths\n\
+             VERDICT: CHANGES",
+        );
+        assert!(!v.approved);
+        assert_eq!(
+            v.findings,
+            [
+                "docs/swagger: run `make gen-swagger`",
+                "openapi.yaml: add the paths"
+            ]
+        );
+        for heading in ["## Must change", "**MUST CHANGE:**", "must change:"] {
+            let v = parse(&format!("- fine\n{heading}\n- a: fix\nVERDICT: CHANGES"));
+            assert_eq!(v.findings, ["a: fix"], "{heading}");
+        }
+        // Nothing under it is still no finding, and an approval keeps its notes.
+        assert_eq!(
+            parse("- fine\nMUST CHANGE:\nVERDICT: CHANGES"),
+            Verdict::refused("the review asked for changes without naming any")
+        );
+        assert_eq!(parse("- fine\nVERDICT: APPROVE").findings, ["fine"]);
     }
 
     #[test]

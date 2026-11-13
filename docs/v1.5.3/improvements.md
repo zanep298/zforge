@@ -35,6 +35,26 @@ verified cũ vẫn là output dependency hợp lệ trong handover của chính 
 reuse sang handover mới là bị lọc. MCP `status` và commitments chưa hiển thị
 evidence (đọc được qua `run_status`).
 
+## Đã làm (sau khi dùng thật, 12/11/2026)
+
+Từ 57 run bằng 1.5.3 ở core-user-service (RUN-175…187) và promotion-engine
+(RUN-193…236). Kiểm bằng stub và unit test; chưa chạy lại với model thật.
+
+- **Reviewer không đòi xoá test được bảo vệ** (core-user-service RUN-179:
+  reviewer yêu cầu xoá `TestRolloutWhitelistedPhones`, guard từ chối, run hết
+  vòng lặp). Prompt review, `review-agent` và `review-patch` nói rõ guard từ
+  chối pass mất test; code còn test dùng không phải dead code.
+- **V153-006, phần feedback:** reviewer viết điểm đã đạt bằng câu thường, lỗi
+  cần sửa dưới dòng `MUST CHANGE:`. `review::parse` chỉ lấy các dòng `- ` dưới
+  dòng đó cho `VERDICT: CHANGES`; không có dòng đó thì như cũ. Phần review theo
+  rủi ro chưa làm.
+- **Check riêng của integration dùng known list đã pin** (RUN-177, RUN-183):
+  một dòng chỉ gọi chương trình của `test_command` với tham số khác
+  (`integrate::runs_the_test_program`) được phán theo known list, không so
+  baseline. Dòng có `&&`, `;`, `|` hoặc lệnh khác vẫn fail như trước.
+
+Giới hạn: hai mục đầu phụ thuộc reviewer làm theo prompt; chỉ parser là chắc.
+
 ## V153-002 — Tách lỗi test với phép kiểm không chạy được
 
 **P1 · E-002, E-005.** Đây là **đảo ngược một quyết định có chủ đích**:

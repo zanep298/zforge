@@ -354,8 +354,11 @@ struct Judged {
 /// When `cmd` is the project's test command and its `output` names what
 /// failed: how those failures are judged against the handover's baseline
 /// commit and pinned known-failure list (`scope::judge`, as for a task run
-/// that ran the whole command). `None` otherwise — a failure with no names
-/// is never excused.
+/// that ran the whole command). A check that runs the same test program
+/// with other arguments ([`runs_the_test_program`]) is judged against the
+/// pinned list only — its tasks were, and the baseline is compared only
+/// for the command the project names. `None` otherwise — a failure with
+/// no names is never excused.
 fn judge_test_command(
     project_root: &Path,
     run: &Run,
@@ -363,9 +366,12 @@ fn judge_test_command(
     cmd: &str,
     output: &str,
 ) -> Option<Judged> {
-    let config = super::execute::load_config(project_root).ok()?;
+    let mut config = super::execute::load_config(project_root).ok()?;
     if cmd.trim() != config.project.test_command.trim() {
-        return None;
+        if !runs_the_test_program(cmd, &config.project.test_command) {
+            return None;
+        }
+        config.execution.baseline_compare = false;
     }
     let mut parsed = crate::runner::parse_test_output(output, &config.project.language);
     if parsed.failed_names.is_empty() {
@@ -399,6 +405,22 @@ fn judge_test_command(
         not_checked: j.not_checked,
         note: j.note,
     })
+}
+
+/// `check` is one call of the program `test_command` runs — the words of
+/// the test command before its first flag or path (`go test`, `cargo
+/// test`) — with its own arguments, and nothing else on the line: a
+/// second command could fail without naming a test.
+fn runs_the_test_program(check: &str, test_command: &str) -> bool {
+    let program: Vec<&str> = test_command
+        .split_whitespace()
+        .take_while(|w| !w.starts_with(['-', '.', '/']))
+        .collect();
+    if program.is_empty() || check.contains([';', '&', '|', '`', '$', '\n']) {
+        return false;
+    }
+    let words: Vec<&str> = check.split_whitespace().collect();
+    words.len() > program.len() && words[..program.len()] == program[..]
 }
 
 /// The output names a failing Go test: its assertion was judged.
@@ -512,6 +534,30 @@ fn tail(text: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_runs_the_test_program_only_alone_on_its_line() {
+        let test = "go test ./...";
+        assert!(runs_the_test_program(
+            "go test ./internal/... -count=1",
+            test
+        ));
+        assert!(runs_the_test_program(
+            "cargo test -p api",
+            "cargo test --locked"
+        ));
+        for other in [
+            "go build ./...",
+            "go test",
+            "go test ./a/... && make lint",
+            "go test ./a/... | tee log",
+            "X=1 go test ./a/...",
+            "go vet ./...; go test ./a/...",
+        ] {
+            assert!(!runs_the_test_program(other, test), "{other}");
+        }
+        assert!(!runs_the_test_program("./run.sh a", "./run.sh"));
+    }
 
     #[test]
     fn infrastructure_output_is_recognised_ignoring_case() {

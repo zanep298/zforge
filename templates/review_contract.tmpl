@@ -20,6 +20,11 @@ and `git status`.
 - Nothing outside the contract's output and constraints was changed; the
   binding decisions ("Binding decisions") are kept.
 - No test was weakened, skipped or deleted to make the suite pass.
+- An existing protected test stays: zforge refuses a pass in which a
+  protected test file, test or case name is gone, unless the task's
+  `tests_may_change` names the file. Never ask for one to be deleted or
+  renamed, and code an existing test still exercises is not dead code — a
+  finding the coder can only meet by removing a test cannot be met.
 - No placeholder, dead code or debugging left in production paths.
 - Generated files (marked `Code generated … DO NOT EDIT` or produced by the
   project's generators) were regenerated with the project's command, not
@@ -34,8 +39,11 @@ above — not for taste where the conventions and surrounding code are silent.
 
 ## Answer
 
-List each finding on its own line starting with `- `, naming the file and
-what must change. Then end with exactly one line:
+Say what you checked and found right in plain sentences. When something
+must change, write a line `MUST CHANGE:` and under it each finding on its
+own line starting with `- `, naming the file and what must change. Only
+those lines go back to the coder, as failures: put nothing there that is
+already right. Then end with exactly one line:
 
     VERDICT: APPROVE
 
