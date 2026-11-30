@@ -75,7 +75,10 @@ func assertNoError(t *testing.T, err error) {
 
 ## Test Interfaces (Fakes Over Mocks)
 
-Prefer handwritten fakes over generated mocks for complex dependencies:
+Test through what the project's tests already use (a test database, the
+real type, the mocks it generates). Where the code already depends on an
+interface, prefer a handwritten fake over a generated mock — but do not add
+an interface to production code only so a test can fake it:
 
 ```go
 type fakeOrderRepo struct {

@@ -28,7 +28,18 @@ user accepted. You decide whether it meets the contract; you do not fix it.
     by hand;
   - structure, file layout, naming and error/response handling follow the
     project's conventions and the nearest existing code in the module
-    changed — a departure is a `VERDICT: CHANGES` finding.
+    changed — a departure is a `VERDICT: CHANGES` finding;
+  - a direction (`DIR-nnn` in the project's rules) wins over the
+    conventions, the rules and the nearest existing code: new or changed
+    code that goes against one is a finding naming it; code that follows
+    one is never a finding for differing from the code around it;
+  - nothing new repeats what was there: for each function, type, table or
+    endpoint the change adds, look for code that already does nearly the same
+    — in the module, its sibling modules and the shared packages. A near
+    copy, or an interface with one implementation and no outside boundary
+    behind it, is a finding only when you name the existing code
+    (`path:line`) and whether to call it or extend it. Existing code changed
+    so the task could reuse it is inside the task.
 - Never ask for an existing test or case to be deleted or renamed: a run
   refuses a pass in which a protected test is gone, so the coder cannot meet
   that finding. Code an existing test still exercises is not dead code.

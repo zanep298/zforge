@@ -293,6 +293,7 @@ fn phase_agents_preload_their_skills() {
         vec![
             "zforge-write-tests-first",
             "zforge-implement-minimal-patch",
+            "zforge-design-for-reuse",
             "zforge-rust-patterns",
             "zforge-rust-testing"
         ]

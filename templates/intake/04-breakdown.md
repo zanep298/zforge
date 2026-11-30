@@ -13,7 +13,8 @@
 
 <!-- One row per task; one line of output each. The dependency graph is not
      drawn here: `zforge intake graph {{intake_id}}` generates it from the
-     tasks' `depends_on`.
+     tasks' `depends_on`. Split by slice of behavior, not by layer; what
+     several tasks share is one earlier task the others depend on.
 
      | Task | Serves | Depends on | Output |
      |------|--------|------------|--------|

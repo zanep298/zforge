@@ -31,6 +31,12 @@ pub const INDEX_FILE: &str = "INDEX.md";
 /// first sentence, and the section heading above carries the module.
 pub const TITLE_CHARS: usize = 36;
 
+/// What a reader is told above the directions (`DIR-` items), here and in
+/// a run's prompt.
+pub const DIRECTION_LEAD: &str = "Where the project is going, set by the user. A direction wins \
+     over the conventions and rules drawn from the code, and over the existing code itself: \
+     where the code around a change does it another way, follow the direction, not the code.";
+
 /// The item's first sentence, without emphasis markers, cut at a word
 /// before [`TITLE_CHARS`] with `…`.
 pub fn short_title(text: &str) -> String {
@@ -71,6 +77,18 @@ pub fn render(accepted: &[AcceptedFile], extra: &[(String, PathBuf)]) -> String 
          the items the change touches: `zforge knowledge get <ID…>`, `--module <section|path>` \
          or `--grep <text>` (MCP `knowledge_get`).\n",
     );
+    // Directions first and in full: every intake has to follow them.
+    let directions: Vec<items::Item> = accepted
+        .iter()
+        .flat_map(|a| items::items(&a.text))
+        .filter(|it| items::is_direction(&it.id))
+        .collect();
+    if !directions.is_empty() {
+        out.push_str(&format!("\n## Direction\n\n{DIRECTION_LEAD}\n\n"));
+        for it in &directions {
+            out.push_str(&format!("- {}: {}\n", it.id, it.text));
+        }
+    }
     for file in FILES {
         let Some(f) = accepted.iter().find(|a| a.file == file) else {
             out.push_str(&format!("\n## {file} — not accepted yet\n"));
@@ -205,6 +223,23 @@ mod tests {
 
         // Unchanged → not rewritten.
         assert!(!write(&cfg).unwrap().1);
+    }
+
+    #[test]
+    fn index_opens_with_the_directions_in_full() {
+        let long = "campaign behavior lives once in the campaign module and each type turns it on by config";
+        let accepted = vec![AcceptedFile {
+            file: "rules.md".into(),
+            revision: 2,
+            text: format!(
+                "## Direction\n- DIR-001: {long}.\n\n## general\n- RULE-001: never log secrets. (a/log.rs:10)\n"
+            ),
+        }];
+        let text = render(&accepted, &[]);
+        let direction = text.find("## Direction\n").expect(&text);
+        assert!(direction < text.find("## domain.md").unwrap(), "{text}");
+        assert!(text.contains(&format!("- DIR-001: {long}.\n")), "{text}");
+        assert!(text.contains(DIRECTION_LEAD), "{text}");
     }
 
     #[test]

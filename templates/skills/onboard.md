@@ -82,7 +82,14 @@ Every intake and run reads from these files, so size costs on every task.
   naming, errors, logging, tests. A practice of one module goes in
   `domain.md` under that module (`zforge onboard review` warns on a `CONV-`
   item citing only one module).
-- `rules.md` — project-wide musts and must-nots. Few, short.
+- `rules.md` — project-wide musts and must-nots. Few, short. Its
+  `## Direction` section holds the user's directions (`- DIR-001: …`):
+  where the code should go, even where it is not there yet, so they need
+  no evidence. **Only the user writes them.** Never add, reword, renumber
+  or drop a `DIR-` item, and never turn something you inferred into one —
+  propose it under "Open questions" instead. When the code goes against a
+  direction, do not draft the code's way as a `CONV-`/`RULE-` item; if one
+  already says so, tell the user the two disagree.
 - `domain.md` — everything module-specific, one `## <module>` section each.
 - Budgets (warnings, not refusals): `rules.md` and `conventions.md` 20 KB
   each, `domain.md` 80 KB. One rule per item, a sentence or two — the

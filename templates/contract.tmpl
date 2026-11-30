@@ -12,6 +12,20 @@ current directory (this run's own git worktree) and nowhere else.
   conventions and the nearest existing code in the module you change —
   read neighbouring files first. Suggestions in the solution may be
   replaced by an equivalent; binding decisions ("Binding decisions") may not.
+- A direction (`DIR-nnn`, under "Project knowledge") is where the user wants
+  the code to go. It wins over the conventions, the rules and the nearest
+  existing code: where the code around you does it the old way, follow the
+  direction for what you add or change, and say in your summary which
+  direction you followed. Do not rewrite untouched code to match it.
+- Before adding a function, type, table or endpoint, look for code that
+  already does nearly the same — in this module, in the modules beside it
+  that handle other cases of the same kind, and in the project's shared
+  packages. Call it, or extend it with a parameter, field or flag and keep
+  its callers working; do not write a second copy beside it. What differs
+  between cases is data, not another code path or an interface with one
+  implementation. Extending existing code for this is part of the task
+  unless the contract forbids touching it. Name what you reused in your
+  summary.
 - Verification runs `{{test_command}}` in this directory, narrowed to the
   packages your change touches and those that import them; a test that
   also fails the same way before your change is not counted, but a package

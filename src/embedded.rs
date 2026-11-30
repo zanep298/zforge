@@ -26,6 +26,10 @@ pub const SKILLS: &[(&str, &str)] = &[
         include_str!("../templates/skills/implement-minimal-patch.md"),
     ),
     (
+        "design-for-reuse.md",
+        include_str!("../templates/skills/design-for-reuse.md"),
+    ),
+    (
         "review-patch.md",
         include_str!("../templates/skills/review-patch.md"),
     ),
@@ -322,6 +326,19 @@ mod tests {
         }
         let minimal = include_str!("../templates/skills/implement-minimal-patch.md");
         assert!(minimal.contains("nearest existing code"));
+        // A direction outranks the code: coder, reviewer and the intake
+        // skill are told the same.
+        let intake = include_str!("../templates/skills/intake.md");
+        assert!(contract.contains("`DIR-nnn`"));
+        for text in [code, review, prompt, review_skill, minimal, intake] {
+            assert!(text.contains("`DIR-nnn`"));
+        }
+        // Reuse before new code: coder and reviewer are told the same.
+        let reuse = include_str!("../templates/skills/design-for-reuse.md");
+        assert!(contract.contains("already does nearly the same"));
+        for text in [code, review, prompt, review_skill, minimal, reuse] {
+            assert!(text.contains("already does nearly the same"));
+        }
         for rule in ["Generated files", "formatter and linter"] {
             assert!(code.contains(rule) && contract.contains(rule), "{rule}");
         }

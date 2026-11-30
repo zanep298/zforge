@@ -13,6 +13,11 @@
 //! 4. `domain.md` items whose module section the task names;
 //! 5. the remaining (module-specific, unrelated) conventions and rules.
 //!
+//! Before all of them come the directions (`DIR-nn` in `rules.md`): where
+//! the user wants the code to go. Every task gets every one, in a block of
+//! their own above the rest, outside both budgets — they are few, and a
+//! direction left out is a task built the old way.
+//!
 //! Tiers 3 and 5 — conventions and rules the task neither cites nor names
 //! a path of — also share a smaller budget of their own
 //! (`knowledge.general_limit`): a project with a hundred conventions would
@@ -64,7 +69,7 @@ pub struct Selection {
 
 fn cited_ids_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\b(?:DOM|CONV|RULE)-\d+\b").expect("static regex"))
+    R.get_or_init(|| Regex::new(r"\b(?:DOM|CONV|RULE|DIR)-\d+\b").expect("static regex"))
 }
 
 /// Backticked spans that look like a path: contain `/` and no whitespace.
@@ -108,8 +113,12 @@ fn file_items(pin: &PinnedFile) -> Vec<Item> {
         .collect()
 }
 
-/// One item as a prompt line: `- ID: text (evidence)`.
+/// One item as a prompt line: `- ID: text (evidence)`; a direction
+/// without evidence is `- ID: text`.
 fn render_item(it: &Item) -> String {
+    if it.evidence.is_empty() {
+        return format!("- {}: {}", it.id, it.text);
+    }
     let evidence = it
         .evidence
         .iter()
@@ -265,9 +274,17 @@ pub fn for_task(
     let by_name = |name: &str| files.iter().find(|f| f.file == name);
     // Every candidate, in prompt order (file, then the file's own order).
     let mut candidates: Vec<(PinnedFile, Item)> = Vec::new();
+    // Directions are not candidates: every task gets them all.
+    let mut directions: Vec<(PinnedFile, Item)> = Vec::new();
     for name in ALWAYS_FILES {
         if let Some(pin) = by_name(name) {
-            candidates.extend(file_items(pin).into_iter().map(|it| (*pin, it)));
+            for it in file_items(pin) {
+                if items::is_direction(&it.id) {
+                    directions.push((*pin, it));
+                } else {
+                    candidates.push((*pin, it));
+                }
+            }
         }
     }
     if let Some(pin) = by_name("domain.md") {
@@ -315,13 +332,41 @@ pub fn for_task(
     priority.sort();
     let priority: Vec<usize> = priority.into_iter().map(|(_, i)| i).collect();
 
-    build(
+    let mut selection = build(
         &candidates,
         &priority,
         &is_general,
         files,
         (limit, general_limit),
-    )
+    );
+    if !directions.is_empty() {
+        let mut text = direction_block(&directions);
+        if !selection.text.is_empty() {
+            text.push('\n');
+            text.push_str(&selection.text);
+        }
+        selection.text = text;
+        let mut ids: Vec<String> = directions.iter().map(|(_, it)| it.id.clone()).collect();
+        ids.append(&mut selection.items);
+        selection.items = ids;
+    }
+    selection
+}
+
+/// The directions, above everything else a prompt shows.
+fn direction_block(directions: &[(PinnedFile, Item)]) -> String {
+    let (pin, _) = &directions[0];
+    let mut out = format!(
+        "### Direction ({} revision {})\n{}\n",
+        pin.file,
+        pin.revision,
+        super::index::DIRECTION_LEAD
+    );
+    for (_, it) in directions {
+        out.push_str(&render_item(it));
+        out.push('\n');
+    }
+    out
 }
 
 /// One file's header in the prompt.
@@ -595,6 +640,35 @@ mod tests {
             PathBuf::from("/store/conventions.md"),
             PathBuf::from("/store/domain.md"),
         ]
+    }
+
+    /// Every direction reaches every task, above the rest and outside the
+    /// limits; the other rules compete for the budget as before.
+    #[test]
+    fn directions_lead_the_prompt_whatever_the_limits() {
+        let r = format!(
+            "## Direction\n- DIR-001: campaign behavior is shared and turned on per type by config.\n\n{}",
+            rules()
+        );
+        let (c, d) = (conventions(), domain());
+        let snaps = test_snaps();
+        let files = pins(&r, &c, &d, &snaps);
+        let s = for_task(&files, "nothing cited", 10_000, usize::MAX);
+        assert_eq!(s.items, ["DIR-001", "CONV-001", "RULE-001", "RULE-002"]);
+        assert!(s.text.starts_with("### Direction (rules.md revision 3)\n"));
+        assert!(s.text.contains("follow the direction, not the code"));
+        assert!(s.text.contains(
+            "- DIR-001: campaign behavior is shared and turned on per type by config.\n"
+        ));
+        assert!(s.text.find("DIR-001") < s.text.find("### conventions.md"));
+        // Under rules.md it is not repeated.
+        assert_eq!(s.text.matches("DIR-001").count(), 1, "{}", s.text);
+
+        // No room for anything else: the direction is still there.
+        let s = for_task(&files, "nothing cited", 0, 0);
+        assert_eq!(s.items, ["DIR-001"]);
+        assert_eq!(s.omitted, ["CONV-001", "RULE-001", "RULE-002"]);
+        assert!(s.text.starts_with("### Direction"), "{}", s.text);
     }
 
     /// AC-01: every rules and conventions item is in (conventions first);

@@ -58,6 +58,15 @@ VERDICT: CHANGES
 - [ ] Structure, file layout, naming and error/response handling follow the
       project's conventions and the nearest existing code in the module
       changed — a departure is a `VERDICT: CHANGES` finding
+- [ ] Every direction (`DIR-nnn`) that bears on the change is followed by the
+      new or changed code — a direction wins over the conventions, the rules
+      and the nearest existing code; going against one is a finding naming it
+- [ ] Nothing new repeats what was there: for each function, type, table or
+      endpoint added, searched the module, its sibling modules and the shared
+      packages for code that already does nearly the same. A near copy, or an
+      interface with one implementation and no outside boundary behind it, is
+      a finding — naming the existing code (`path:line`) and whether to call
+      it or extend it, and how
 - [ ] Generated files regenerated with the project's command, not hand-edited
 - [ ] Regression risk named with the specific behavior or file that could break
 
@@ -67,7 +76,10 @@ VERDICT: CHANGES
 - Read, and run only commands that change no tracked file (the test
   command included); do not change any file
 - Ask for changes only for what breaks the contract or a checklist item — not
-  for taste where the conventions and surrounding code are silent
+  for taste where the conventions and surrounding code are silent, and never
+  for reuse you cannot point to
+- Existing code changed so the task could reuse it is inside the task, unless
+  the contract forbids touching it
 - When the contract itself looks wrong, say so as a finding; the fix is an
   amendment to the intake, not a change the implementer can make alone
 

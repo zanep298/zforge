@@ -92,6 +92,7 @@ Load the file before starting that work:
 | Drafting the project's knowledge (onboarding) | `{{skills_dir}}/onboard.md` |
 | Writing tests | `{{skills_dir}}/write-tests-first.md` |
 | Implementing a task | `{{skills_dir}}/implement-minimal-patch.md` |
+| Before adding a function, type, table or endpoint; designing a solution | `{{skills_dir}}/design-for-reuse.md` |
 | Reviewing a change against its contract | `{{skills_dir}}/review-patch.md` |
 
 ---
@@ -160,6 +161,8 @@ at minimum `zforge status`, `zforge intake …`, `zforge readiness`,
 - **Tests first** — write the failing test before any production code
 - **Minimal patch** — only change what the task contract requires
 - **Fit the codebase** — the project's conventions and the nearest existing code decide structure, naming and error handling; general checklists only fill gaps
+- **Directions first** — a `DIR-nnn` item in the project's rules is where the user wants the code to go; it wins over conventions, rules and the existing code
+- **Reuse first** — before adding a function, type, table or endpoint, find the code that already does nearly the same and call or extend it; what differs between cases is data, not a second copy
 - **Generated code** — regenerate with the project's command; never hand-edit `DO NOT EDIT` files
 - **No scope creep** — work outside the contract's scope needs an amendment first
 - **Never weaken a test** — no test or assertion removed; update an existing one only where the change makes its expectation obsolete

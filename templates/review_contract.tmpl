@@ -33,9 +33,25 @@ and `git status`.
   project's conventions (shown or linked under "Project knowledge") and the
   nearest existing code in the module changed. A change that departs from
   them is a `VERDICT: CHANGES` finding.
+- A direction (`DIR-nnn`, under "Project knowledge") wins over the
+  conventions, the rules and the nearest existing code. New or changed code
+  that goes against one is a `VERDICT: CHANGES` finding naming the
+  direction; code that follows one is never a finding for differing from
+  the code around it.
+- Nothing new repeats what was there. For each function, type, table or
+  endpoint the change adds, look for code that already does nearly the same
+  — in the module, in the modules beside it that handle other cases of the
+  same kind, and in the project's shared packages. New code that differs
+  from existing code only in a value, a type name or a table name, or an
+  interface added with one implementation and no outside boundary behind
+  it, is a `VERDICT: CHANGES` finding — but only when you name the existing
+  code (`path:line`) and what to do with it: call it, or extend it with
+  which parameter, field or flag. Existing code changed so the task could
+  reuse it is inside the task, unless the contract forbids touching it.
 
 Ask for changes only for what breaks the contract or one of the points
-above — not for taste where the conventions and surrounding code are silent.
+above — not for taste where the conventions and surrounding code are silent,
+and never for reuse you cannot point to.
 
 ## Answer
 

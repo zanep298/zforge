@@ -45,7 +45,9 @@ are reviewed and accepted, and every file is pinned by the handover.
   modules or IDs the change touches: `zforge knowledge get DOM-004
   RULE-001`, `--module <section|path>`, `--grep <text>` (MCP
   `knowledge_get`). Rules are few and apply everywhere — fetch those that
-  apply. A project that has not onboarded has no index; proceed without it.
+  apply. The index opens with the project's **directions** (`DIR-nnn`):
+  where the user wants the code to go. They bind every intake, and win
+  over the conventions, the rules and the existing code. A project that has not onboarded has no index; proceed without it.
 - Reference docs (`knowledge.extra`, listed under "Reference docs" in
   `INDEX.md`), when the change crosses services: start from their README,
   search with `zforge knowledge get --grep <text> --extra`, read only the
@@ -70,12 +72,18 @@ per intake.
 2. `02-behavior.md` — normal, edge, error and recovery situations as a
    table, one row each: `# | Kind | When | Then | REQ`. An example below
    the table only where a row alone would be ambiguous.
-3. `03-solution.md` — the flow as a diagram, then **Binding decisions** as
-   a table (`D-1 | Decision | Why | Rejected alternative`), kept apart from
-   **Implementation suggestions**. Components, interfaces, assumptions and
-   evidence go under `## Detail`.
+3. `03-solution.md` — the flow as a diagram, **Reuse** (`New | Similar
+   existing | Decision`: for each thing the change adds, the existing code
+   of the same kind and whether the new thing calls it, extends it, joins
+   it into one shared piece, or stays separate and why), then **Binding
+   decisions** as a table (`D-1 | Decision | Why | Rejected alternative`),
+   kept apart from **Implementation suggestions**. Components, interfaces,
+   assumptions and evidence go under `## Detail`.
 4. `04-breakdown.md` — a table of tasks (`Task | Serves | Depends on |
-   Output`, one line of output each) and **Integration verification**: how
+   Output`, one line of output each), split by slice of behavior rather
+   than by layer (a repository task, a service task and a handler task
+   force each to guess the others' shape); what several tasks share is one
+   earlier task they `depends_on`. Then **Integration verification**: how
    the whole is verified. Put the exact commands in the section's first
    fenced code block, one per line (`#` lines are comments) — zforge runs
    them, in order, on a tree holding every task's output. Without a block
@@ -90,6 +98,9 @@ per intake.
    Delivery, Amend the contract when.
    - `depends_on`: a task starts from its dependencies' verified code, so
      list what it builds on, not only what must come first.
+   - Input names the existing code the task calls or extends, by path, and
+     Output includes the existing files it has to change to reuse them — a
+     task that may only add files can only copy.
    - Existing tests: a run may update a protected test whose expectation
      its change makes obsolete (none removed; one left with fewer
      assertions is reviewed), so a task never needs to list them.
@@ -137,6 +148,20 @@ By default the user reviews the whole intake once.
    before it, following `zforge-intake-writing` (`intake-writing.md`
    beside this file in the skills store). Keep conclusions in the files,
    not only in chat.
+   Before 03-solution, look at the whole before the part
+   (`zforge-design-for-reuse`, `design-for-reuse.md` beside this file):
+   for each table, endpoint, flow or component the change adds, find what
+   the project already has of the same kind — the sibling cases (other
+   types, channels, providers), the shared packages — and decide whether to
+   call it, extend it or join it into one shared piece. Design what is new
+   so the next case needs a value (a config field, a column, a flag), not
+   new code. Record it under **Reuse**; where the accepted knowledge keeps
+   the cases apart, say so with the item's ID and ask the user rather than
+   choosing silently. A direction (`DIR-nnn`) settles it: design to the
+   direction even where the existing code or a `CONV-`/`RULE-` item does it
+   another way, cite the direction in the decision, and name the item it
+   overrides. Never design against a direction — if the work cannot follow
+   one, that is an open question for the user.
 4. `zforge intake review <ID> --all` (MCP `intake_review`, `all: true`)
    sends every file that needs the user, in dependency order — nothing
    while any file has a structural error: fix them all and send again.
@@ -192,6 +217,10 @@ Changing an intake after a handover, or answering a change request: follow
 - [ ] Every mandatory requirement has an ID and at least one task
 - [ ] Every task links to the requirements it serves and to nothing it invents
 - [ ] Binding decisions and suggestions are marked apart in 03-solution
+- [ ] 03-solution's Reuse names, for each new thing, the existing code of the
+      same kind and what was decided; no task copies what another already has
+- [ ] Tasks are slices of behavior, not layers; shared work is one earlier task
+- [ ] Every direction (`DIR-nnn`) that bears on the change is followed and cited
 - [ ] Every acceptance criterion says how it is verified
 - [ ] Integration verification is a section of its own, with its commands in a
       fenced code block (or none, when `project.integration_command` applies)

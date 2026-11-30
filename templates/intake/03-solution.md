@@ -44,6 +44,21 @@
        }
      ``` -->
 
+## Reuse
+
+<!-- Before deciding: what the project already has of the same kind. One row
+     for each table, endpoint, flow or component this change adds — the
+     existing code that does nearly the same (path), and whether the new
+     thing calls it, extends it, joins it into one shared piece, or stays
+     separate and why. What differs between cases should be data (a config
+     field, a column, a flag), so the next case needs no new code. A row the
+     implementation may not change becomes a binding decision below. Delete
+     this section when the change adds nothing new.
+
+     | New | Similar existing | Decision |
+     |-----|------------------|----------|
+     | Status filter on `list` | tag filter, `src/list.rs` | extend the filter struct with `status`; no second query path | -->
+
 ## Binding decisions
 
 <!-- What implementation may not change without an amendment. One row each.

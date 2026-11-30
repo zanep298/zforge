@@ -191,6 +191,23 @@ task cites or whose paths it touches first, then the others within
 `knowledge.general_limit` (default 8000 bytes; 0 lists them by ID only).
 Agents can look up more with `zforge knowledge get <ID…> | --module | --grep`.
 
+**Directions.** The knowledge drafted from the code says how the code is
+now. Where you want it to go — even where it is not there yet — you write
+yourself, under a `## Direction` section of `rules.md`:
+
+```
+## Direction
+- DIR-001: Campaign behavior lives once in the campaign module; a campaign
+  type turns it on by config, and gets a module of its own only for what no
+  other type can use.
+```
+
+A direction needs no `path:line` evidence and never goes stale. It is
+reviewed and accepted like any item (`zforge onboard review rules.md`, then
+`/accept knowledge rules.md`). Every intake, run and review then gets every
+direction, above the rest, and is told it wins over the conventions, the
+rules and the existing code. Agents never write or change one.
+
 ### Questions and fixes across intakes
 
 - **Stakeholder questions.** `zforge questions new <NAME>` creates

@@ -31,13 +31,18 @@ A changeset that:
 
 - [ ] Every changed file is needed for the agreed output
 - [ ] New code follows the project's conventions and the nearest existing code
-      in the module: layout, naming, error/response handling, logging
+      in the module: layout, naming, error/response handling, logging — and,
+      above both, every direction (`DIR-nnn`) that bears on it
 - [ ] Generated files regenerated with the project's command, not hand-edited
 - [ ] Formatter and linter the project uses pass on the changed files
 - [ ] No public function signatures changed without that being agreed
 - [ ] No error types renamed or removed without that being agreed
 - [ ] No unrelated files modified
-- [ ] No speculative abstractions added ("we might need this later")
+- [ ] Nothing new stands beside code that already does nearly the same: that
+      code was called or extended instead (`design-for-reuse`)
+- [ ] No abstraction added for a case that does not exist yet ("we might
+      need this later") — one implementation serving the cases that do exist
+      is not speculative
 - [ ] No formatting-only changes mixed with behavior changes
 - [ ] The final message says what changed, why, and any assumption made
 
@@ -51,8 +56,12 @@ A changeset that:
 
 ## Do Not Do
 
-- Do not refactor code that is not blocking the current task
+- Do not refactor code that is not blocking the current task — extending
+  existing code so the task reuses it, instead of copying it, is the task
 - Do not add abstractions for hypothetical future requirements
+- Do not write a second copy of logic that exists; the smallest change is
+  the one that adds the least new code, not the one that touches the fewest
+  existing lines
 - Do not rename things for style unless that was agreed
 - Do not introduce new dependencies without flagging it
 - Do not hide breaking changes in the middle of a large diff

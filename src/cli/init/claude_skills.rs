@@ -45,6 +45,11 @@ const BASE: &[BaseSkill] = &[
         phases: &["code"],
     },
     BaseSkill {
+        source: "design-for-reuse.md",
+        description: "Look at what exists before adding anything: find the code that already does nearly the same — sibling cases, shared packages — then call it or extend it instead of writing a copy, and express what differs between cases as data (a parameter, field, row or flag), not another code path or interface. Use before adding a function, type, table, endpoint or module, when designing a solution or breaking it into tasks, and when reviewing new code for duplication.",
+        phases: &["code"],
+    },
+    BaseSkill {
         source: "review-patch.md",
         description: "Review a change against its zforge task contract: every AC-nn met and proven by a test the test command runs, nothing outside the scope, binding decisions kept, no weakened tests, regression risk named; findings as '- ' lines, then exactly one VERDICT: APPROVE or VERDICT: CHANGES. Use when reviewing a run's work or any change made for a zforge task.",
         phases: &["review"],
@@ -459,6 +464,7 @@ mod tests {
             vec![
                 "zforge-write-tests-first",
                 "zforge-implement-minimal-patch",
+                "zforge-design-for-reuse",
                 "zforge-rust-patterns",
                 "zforge-rust-testing",
             ]

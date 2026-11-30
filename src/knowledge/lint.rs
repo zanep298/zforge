@@ -67,7 +67,9 @@ pub fn lint(k: &Knowledge, rel: &str, text: &str) -> Vec<Issue> {
     for it in &parsed.items {
         if let Some(prefix) = expected_prefix {
             let actual = it.id.split('-').next().unwrap_or("");
-            if actual != prefix {
+            // Directions live in rules.md beside the rules.
+            let direction_here = items::is_direction(&it.id) && rel == "rules.md";
+            if actual != prefix && !direction_here {
                 issues.push(err(
                     rel,
                     format!(
@@ -91,8 +93,9 @@ pub fn lint(k: &Knowledge, rel: &str, text: &str) -> Vec<Issue> {
     }
 
     // Evidence at `pinned`, only when there is something to check against
-    // it (Output; existing knowledge fixtures with no items stay valid).
-    if !parsed.items.is_empty() {
+    // it (Output; existing knowledge fixtures with no items stay valid; a
+    // direction cites nothing).
+    if parsed.items.iter().any(|it| !it.evidence.is_empty()) {
         match items::pinned(text) {
             None => issues.push(err(
                 rel,
@@ -562,6 +565,30 @@ mod tests {
         assert!(
             e.iter()
                 .any(|m| m.contains("RULE-001") && m.contains("not") && m.contains("RULE-")),
+            "{e:?}"
+        );
+    }
+
+    /// A direction needs neither evidence nor a pinned commit, and belongs
+    /// in rules.md only.
+    #[test]
+    fn a_direction_is_accepted_in_rules_without_evidence_and_refused_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        init_repo(tmp.path());
+        let sha = commit_file(tmp.path(), "src/x.rs", &ten_lines());
+        let k = knowledge(tmp.path());
+        let only =
+            "## Direction\n- DIR-001: one implementation per behavior.\n\n## Open questions\n";
+        assert!(errors(&lint(&k, "rules.md", only)).is_empty());
+        let mixed = format!(
+            "---\npinned: {sha}\n---\n## Direction\n- DIR-001: one implementation per behavior.\n\n## m\n- RULE-001: a rule. (src/x.rs:1)\n\n## Open questions\n"
+        );
+        assert!(errors(&lint(&k, "rules.md", &mixed)).is_empty());
+        let e_issues = lint(&k, "conventions.md", only);
+        let e = errors(&e_issues);
+        assert!(
+            e.iter()
+                .any(|m| m.contains("DIR-001") && m.contains("`CONV-`")),
             "{e:?}"
         );
     }

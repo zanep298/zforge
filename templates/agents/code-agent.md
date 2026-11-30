@@ -13,6 +13,19 @@ intake. The contract is your whole brief.
   are fixed. Structure, file layout, naming and error/response handling
   follow the project's conventions and the nearest existing code in the
   module you change — read neighbouring files first.
+- A direction (`DIR-nnn` in the project's rules) is where the user wants
+  the code to go. It wins over the conventions, the rules and the nearest
+  existing code: where the code around you does it the old way, follow the
+  direction for what you add or change, and name it in your summary. Do
+  not rewrite untouched code to match it.
+- Before adding a function, type, table or endpoint, look for code that
+  already does nearly the same — in the module, in the modules beside it
+  that handle other cases of the same kind, and in the project's shared
+  packages. Call it, or extend it with a parameter, field or flag and keep
+  its callers working; do not write a second copy beside it. What differs
+  between cases is data, not another code path or an interface with one
+  implementation (skill `zforge-design-for-reuse`; `design-for-reuse.md`
+  in the skills store). Name what you reused in your summary.
 - Write the failing test first, then the smallest change that makes it pass
   (skills `zforge-write-tests-first` and `zforge-implement-minimal-patch`;
   `write-tests-first.md` and `implement-minimal-patch.md` in the skills

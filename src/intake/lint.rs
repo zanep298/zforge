@@ -244,10 +244,11 @@ pub fn task_refs(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// A citation of a knowledge item (`DOM-004`, `CONV-002`, `RULE-001`, …).
+/// A citation of a knowledge item (`DOM-004`, `CONV-002`, `RULE-001`,
+/// `DIR-001`, …).
 fn knowledge_ref() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(r"\b(?:DOM|CONV|RULE)-\d+\b", &R)
+    re(r"\b(?:DOM|CONV|RULE|DIR)-\d+\b", &R)
 }
 
 /// Text with HTML comments removed.
