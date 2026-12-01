@@ -118,27 +118,23 @@ fn default_draft_budget_usd() -> f64 {
 }
 
 /// v1.5 execution policy written into each handover manifest (workflow
-/// §6.3): the retry limit and the spend a run may not exceed. A missing
-/// budget is reported by readiness, never assumed.
+/// §6.3): the retry limit. Cost is recorded, never limited; a
+/// `budget_usd` left from zforge before 1.6 loads and is ignored.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ExecutionConfig {
     #[serde(default = "default_max_iterations")]
     pub max_iterations: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_usd: Option<f64>,
     /// Globs of test files a run may not change (`run::guard`); absent
     /// means the conventional locations, an empty list protects nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protected_tests: Option<Vec<String>>,
     /// Have an agent review a run's passing work against its contract
     /// before it is verified (`run::review`). Off by default: each review
-    /// is another agent call on the task's budget.
+    /// is another agent call.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review: bool,
-    /// Wall-clock limit on one agent call of a run. A safety net for a hung
-    /// agent: the budget (`--max-budget-usd`) is what should stop a working
-    /// one, because Claude then reports what it spent — a call zforge kills
-    /// counts its whole allotment.
+    /// Wall-clock limit on one agent call of a run: a safety net for a
+    /// hung agent, since cost is not limited.
     #[serde(default = "default_agent_timeout_secs")]
     pub agent_timeout_secs: u64,
     /// Wall-clock limit on one run of the test command while verifying a
@@ -166,13 +162,55 @@ pub struct ExecutionConfig {
     /// feature loop retries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub infra_patterns: Vec<String>,
+    /// What follows the user's acceptance once the intake is ready
+    /// (`run::follow`): hand it over and start the run (default), only hand
+    /// it over, or nothing. `run` also starts the run after `/handover`.
+    #[serde(default)]
+    pub after_accept: AfterAccept,
+    /// A shell command run when a handover's loop ends (`run::notify`),
+    /// with `ZFORGE_INTAKE`, `ZFORGE_HANDOVER`, `ZFORGE_RESULT` and
+    /// `ZFORGE_SUMMARY` set — e.g. a desktop notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_command: Option<String>,
+    /// A failing verification is compared with the same command on the
+    /// run's start commit (`run::scope::baseline_failures`): a test failing
+    /// there the same way is not the run's, and is tolerated; a package
+    /// whose tests never ran never is (`run::scope::judge`).
+    #[serde(default = "default_true")]
+    pub baseline_compare: bool,
+    /// How many ready tasks of a handover run at once (`run::feature_ops`).
+    #[serde(default = "default_parallel")]
+    pub parallel: usize,
+    /// How many tasks the runs may add to one handover (`run::added`).
+    #[serde(default = "default_max_added_tasks")]
+    pub max_added_tasks: usize,
+}
+
+fn default_max_added_tasks() -> usize {
+    10
+}
+
+fn default_parallel() -> usize {
+    3
+}
+
+/// `execution.after_accept`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterAccept {
+    /// Hand the intake over and start its run in the background.
+    #[default]
+    Run,
+    /// Hand it over; the run is started by hand.
+    Handover,
+    /// Record the acceptance only.
+    None,
 }
 
 impl Default for ExecutionConfig {
     fn default() -> Self {
         Self {
             max_iterations: default_max_iterations(),
-            budget_usd: None,
             protected_tests: None,
             review: false,
             agent_timeout_secs: default_agent_timeout_secs(),
@@ -180,6 +218,11 @@ impl Default for ExecutionConfig {
             keep_worktrees: false,
             continue_from_previous: true,
             infra_patterns: Vec::new(),
+            after_accept: AfterAccept::default(),
+            notify_command: None,
+            baseline_compare: true,
+            parallel: default_parallel(),
+            max_added_tasks: default_max_added_tasks(),
         }
     }
 }
@@ -240,6 +283,22 @@ pub struct ProjectConfig {
     /// one command per line. Absent, it is `test_command`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integration_command: Option<String>,
+    /// What a task run's verification runs (`run::scope`): only what the
+    /// change can reach (`affected`, the default), or the whole test
+    /// command (`full`). Integration runs always run their checks whole.
+    #[serde(default)]
+    pub test_scope: TestScope,
+}
+
+/// `project.test_scope`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TestScope {
+    /// The packages the change touches and those importing them (Go);
+    /// the whole command where zforge cannot tell.
+    #[default]
+    Affected,
+    Full,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -571,7 +630,6 @@ mod tests {
         assert_eq!(cfg.project.language, "rust");
         assert_eq!(cfg.project.test_command, "cargo test");
         assert_eq!(cfg.execution.max_iterations, 3);
-        assert_eq!(cfg.execution.budget_usd, None);
         assert_eq!(cfg.execution.agent_timeout_secs, 3600);
         assert_eq!(cfg.execution.test_timeout_secs, 300);
         assert!(!cfg.execution.keep_worktrees);

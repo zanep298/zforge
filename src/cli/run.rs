@@ -114,6 +114,15 @@ pub enum RunCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Explain what a handover built, once its integration is verified: one
+    /// read-only agent call walks the change in execution order, grouped by
+    /// requirement and binding decision, citing `path:line` that zforge
+    /// checks against the integration's output. Written to the integration
+    /// run's `walkthrough.md` and printed.
+    Walkthrough {
+        /// `HANDOVER-001`, or `<INTAKE>/HANDOVER-001`.
+        handover: String,
+    },
     /// Print (or follow) a background run's log, or a handover loop's.
     Log {
         /// `RUN-001`, or `HANDOVER-001` / `<INTAKE>/HANDOVER-001`.
@@ -213,6 +222,32 @@ pub fn run(args: RunArgs) -> Result<()> {
             }
             Ok(())
         }
+        Some(RunCmd::Walkthrough { handover }) => {
+            let config =
+                config::load().map_err(|_| anyhow!("Config not found. Run: zforge init"))?;
+            let w = crate::run::walkthrough::walkthrough(&root, &config, &handover)?;
+            print!("{}", w.text);
+            eprintln!(
+                "{} walkthrough of {} ({}) written to {}{}",
+                "✓".green(),
+                w.handover,
+                w.run,
+                w.path.display(),
+                match w.cost_usd {
+                    Some(c) => format!(", ${c:.2}"),
+                    None => String::new(),
+                }
+            );
+            if !w.unconfirmed.is_empty() {
+                eprintln!(
+                    "{} {} citation(s) could not be confirmed in the output; they are listed at \
+                     the end of the file",
+                    "warning:".yellow(),
+                    w.unconfirmed.len()
+                );
+            }
+            Ok(())
+        }
         Some(RunCmd::Log { run, follow, tail }) => log(&root, &run, follow, tail),
         Some(RunCmd::Wait {
             run,
@@ -259,12 +294,11 @@ fn start(root: &Path, run: &Run, background: bool) -> Result<()> {
             }
         ),
         None => eprintln!(
-            "{} {} — {} of {}, budget ${:.2}, at most {} verification(s)",
+            "{} {} — {} of {}, at most {} verification(s)",
             "▶".cyan(),
             run.id,
             meta.task,
             meta.handover,
-            meta.budget_usd,
             meta.max_iterations
         ),
     }
@@ -285,6 +319,7 @@ fn start(root: &Path, run: &Run, background: bool) -> Result<()> {
     crate::process::catch_interrupts();
     let state = execute::execute(root, run)?;
     view::write(root, run, &state)?;
+    crate::run::added::after_run(root, run, &state);
     let line = match state.status {
         RunStatus::Verified => format!(
             "{} {} verified — branch {}, candidate {}, {} verification(s), ${:.2}",

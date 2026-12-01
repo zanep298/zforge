@@ -6,25 +6,48 @@ current directory (this run's own git worktree) and nowhere else.
 
 ## Rules
 
-- Meet every acceptance criterion. Do not delete or weaken a test, an
-  assertion or a criterion to make the suite pass. Existing test files are
-  checked when the suite passes: one that was changed, deleted or renamed
-  makes it a failure, unless the task's `tests_may_change` lists it. Adding
-  tests is fine. If an existing protected test must change,
-  write a change request rather than editing it.
+{{test_rule}}
 - Inside the contract you choose algorithms and tests. Structure, file
   layout, naming and error/response handling follow the project's
   conventions and the nearest existing code in the module you change —
   read neighbouring files first. Suggestions in the solution may be
   replaced by an equivalent; binding decisions ("Binding decisions") may not.
-- Verification runs `{{test_command}}` in this directory. Run it yourself
-  before you finish: the task is done when it passes. A test that proves a
-  criterion must run under it — not be skipped by an env var, build tag or
-  skip marker it does not set. Then run the formatter and linter the
-  project uses on what you changed.
+- The solution's "Skeleton", when it has one, binds like a decision: the
+  production files, each one's responsibility, the public signatures and
+  the order of the steps are as written there. Private helpers, local
+  names and tests are yours. A production file, a public signature or a
+  step order it does not have is not yours to choose: write a change
+  request.
+- A direction (`DIR-nnn`, under "Project knowledge") is where the user wants
+  the code to go. It wins over the conventions, the rules and the nearest
+  existing code: where the code around you does it the old way, follow the
+  direction for what you add or change, and say in your summary which
+  direction you followed. Do not rewrite untouched code to match it.
+- Before adding a function, type, table or endpoint, look for code that
+  already does nearly the same — in this module, in the modules beside it
+  that handle other cases of the same kind, and in the project's shared
+  packages. Call it, or extend it with a parameter, field or flag and keep
+  its callers working; do not write a second copy beside it. What differs
+  between cases is data, not another code path or an interface with one
+  implementation. Extending existing code for this is part of the task
+  unless the contract forbids touching it. Name what you reused in your
+  summary.
+- Verification runs `{{test_command}}` in this directory, narrowed to the
+  packages your change touches and those that import them; a test that
+  also fails the same way before your change is not counted, but a package
+  that does not build or set up always is. Run the same tests
+  yourself before you finish (for Go, `go test` on the packages you
+  changed and their importers): the task is done when they pass. Leave
+  failures that were there before alone unless the task is about them. A
+  test that proves a criterion must run under it — not be skipped by an
+  env var, build tag or skip marker it does not set. Then run the
+  formatter and linter the project uses on what you changed.
 - Generated files (`Code generated … DO NOT EDIT`, ORM/query, swagger,
   proto, mocks) are regenerated with the project's command, never edited by
   hand.
+- A pass that changes no file is not the task's output: a reviewer is
+  asked whether the task was already met where it starts, and only its
+  approval counts. Never make a change only to have one.
 - End with a short summary: what changed, how each acceptance criterion is
   proven, assumptions made, anything you could not run.
 - Diagnose and fix failures yourself; do not ask the user how to debug.
@@ -40,12 +63,10 @@ current directory (this run's own git worktree) and nowhere else.
 {{project_knowledge}}
 {{reference_docs}}
 {{protected_tests}}
+{{new_tasks}}
 ## When the contract itself must change
 
-If the task cannot be done without changing something the contract fixes —
-an output, an interface, a binding decision, an acceptance criterion, the
-scope or the permissions — stop working on the code. Write a change request
-to `{{change_request_path}}` with these sections, then end your turn:
+{{change_scope}}
 
 1. `## Contract in force` — file, revision and the part that must change
 2. `## Evidence` — what you found and what you tried within the contract

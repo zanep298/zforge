@@ -21,6 +21,9 @@ pub(crate) enum RunnerChoice {
     FirstOnPath(String),
     /// Several targets and none on `$PATH`; first in `RUNNER_ORDER`.
     NoneOnPath(String),
+    /// Only a fork was set up (`--fork`): it cannot run tasks, so the
+    /// project's runner stays what it was — `claude` on a first init.
+    Kept(String),
 }
 
 impl RunnerChoice {
@@ -29,7 +32,8 @@ impl RunnerChoice {
             Self::Explicit(n)
             | Self::OnlyTarget(n)
             | Self::FirstOnPath(n)
-            | Self::NoneOnPath(n) => n,
+            | Self::NoneOnPath(n)
+            | Self::Kept(n) => n,
         }
     }
 
@@ -41,6 +45,9 @@ impl RunnerChoice {
                 "{n} (first of {} found on PATH; override with --default-runner)",
                 RUNNER_ORDER.join(" → ")
             ),
+            Self::Kept(n) => {
+                format!("{n} (a fork is set up for intake work; runs use {n})")
+            }
             Self::NoneOnPath(n) => format!(
                 "{n} (none of the scaffolded clients is on PATH; install it or pass --default-runner)"
             ),

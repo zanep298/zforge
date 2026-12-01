@@ -13,13 +13,22 @@
 
 use super::record::{Checks, ChecksFrom};
 use crate::intake::handover::Manifest;
-use crate::intake::{hash, lint, record, Intake, STAGES};
+use crate::intake::{hash, items, lint, record, Intake, STAGES};
 use crate::knowledge::{self, select, Knowledge};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
 const TEMPLATE: &str = include_str!("../../templates/contract.tmpl");
 const REVIEW_TEMPLATE: &str = include_str!("../../templates/review_contract.tmpl");
+/// `{{no_change}}` of the review prompt when the work changed nothing since
+/// the task started (V153-001): only a reviewer may say the task was
+/// already met, never the agent that did nothing.
+const NO_CHANGE: &str = "\n## Nothing changed\n\n\
+The agent changed no file since the task started: `git diff {{start}}` is \
+empty. Approve only if the code at that commit already meets every \
+acceptance criterion and the output the contract and the accepted stages \
+ask for exists there — name, for each criterion, the code and the test \
+that show it. Otherwise answer `VERDICT: CHANGES` with what is missing.\n";
 
 /// One pinned file, as accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,9 +65,12 @@ pub struct Contract {
     pub tests_may_change: Vec<String>,
     /// The task's own `review:`, overriding `execution.review`.
     pub review: Option<bool>,
-    /// The `## Tests you must not change` section (`guard::Guard::brief`),
+    /// The `## Tests you may update` section (`guard::Guard::brief`),
     /// set once the worktree exists; empty until then.
     pub protected_tests: String,
+    /// The `## Work no task covers` section (`added::brief`), set with
+    /// [`Self::protected_tests`]; empty when the run may add no task.
+    pub new_tasks: String,
     /// Every file the manifest pins, verified.
     pub files: Vec<ContractFile>,
     /// The handover's pinned knowledge (ONBOARD TASK-007), verified; empty
@@ -161,6 +173,7 @@ pub fn load(project_root: &Path, handover_id: &str, task: &str) -> Result<Contra
         tests_may_change: meta.tests_may_change,
         review: meta.review,
         protected_tests: String::new(),
+        new_tasks: String::new(),
         files: h.files,
         knowledge: h.knowledge,
         previous_attempt: None,
@@ -313,6 +326,27 @@ pub fn load_handover(project_root: &Path, handover_id: &str) -> Result<Handover>
         .filter_map(|(_, p)| std::fs::canonicalize(p).ok())
         .collect();
 
+    // Tasks the runs added since (`added`), verified like the pins.
+    let mut manifest = manifest;
+    for a in super::added::list(&intake, id)? {
+        let file = format!("tasks/{}.md", a.task);
+        let text = record::read_snapshot(&intake, &file, a.revision)
+            .with_context(|| format!("{file}, added to {id} by {}", a.by_run))?;
+        if hash::sha256(&text) != a.sha256 {
+            bail!(
+                "{file}, added to {id} by {}, does not match; nothing was run",
+                a.by_run
+            );
+        }
+        manifest.tasks.push(a.task.clone());
+        files.push(ContractFile {
+            file,
+            revision: a.revision,
+            sha256: a.sha256,
+            text,
+        });
+    }
+
     Ok(Handover {
         intake: intake.id,
         manifest,
@@ -429,6 +463,104 @@ fn command_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
 }
 
 impl Contract {
+    /// Whether the runs own this intake's tasks: no `tasks: user` in the
+    /// pinned 01-outcome (`lint::agent_owns_tasks`).
+    pub fn agent_owns_task(&self) -> bool {
+        self.files
+            .iter()
+            .find(|f| f.file == lint::OUTCOME)
+            .is_some_and(|f| lint::agent_owns_tasks(&f.text))
+    }
+
+    /// The reviewer's section on ownership and tests: for a task the runs
+    /// own, the stages are the contract; every protected test the pass
+    /// changed is named, and those left with fewer assertions.
+    fn ownership_block(&self, weakened: &super::guard::Weakened, changed: &[String]) -> String {
+        let mut out = String::new();
+        if self.agent_owns_task() {
+            out.push_str(
+                "\n## The runs own this task\n\nThe user settled 01-outcome, 02-behavior and \
+                 03-solution; the breakdown and the task file below are the runs' own plan. \
+                 Judge the work against the accepted stages: a departure from the task's text that the coder names in its summary \
+                 is fine when every requirement, behavior row, binding decision, the skeleton and \"Must not \
+                 change\" still holds.\n",
+            );
+        }
+        if !changed.is_empty() {
+            out.push_str("\n## Protected tests changed\n");
+            out.push_str(
+                "\nThese protected tests were changed. Read each change (`git diff <start> -- \
+                 <file>`): updating an expectation the change makes obsolete is fine; a removed \
+                 or loosened assertion, a skipped case, or an expectation that no longer checks \
+                 what a requirement or behavior row says is a `VERDICT: CHANGES` finding.\n\n",
+            );
+            for c in changed {
+                out.push_str(&format!("- `{c}`\n"));
+            }
+        }
+        if !weakened.fewer_assertions.is_empty() {
+            out.push_str("\nFewer assertions than before — look closely:\n\n");
+            for f in &weakened.fewer_assertions {
+                out.push_str(&format!("- {f}\n"));
+            }
+        }
+        out
+    }
+
+    /// The binding decisions (`D-n`) the pinned 03-solution defines, with
+    /// each one's row.
+    fn decisions(&self) -> Vec<(String, String)> {
+        let Some(solution) = self.files.iter().find(|f| f.file == lint::SOLUTION) else {
+            return Vec::new();
+        };
+        let mut all: Vec<(String, String)> = items::parse(lint::SOLUTION, &solution.text)
+            .map(|p| p.items.into_iter().map(|(id, i)| (id, i.text)).collect())
+            .unwrap_or_default();
+        let number = |id: &str| id[2..].parse::<u32>().unwrap_or(u32::MAX);
+        all.sort_by_key(|(id, _)| number(id));
+        all
+    }
+
+    /// The binding decisions this task's pinned text cites and the pinned
+    /// solution defines: a review's approval must answer for each
+    /// (`review::judge`).
+    pub fn cited_decisions(&self) -> std::collections::BTreeSet<String> {
+        let (_, body) = lint::split_frontmatter(&self.task_file().text);
+        let cited = items::decision_refs(&lint::strip_comments(body));
+        self.decisions()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| cited.contains(id))
+            .collect()
+    }
+
+    /// The reviewer's `## Binding decisions to answer for` section; empty
+    /// when the accepted solution binds nothing.
+    fn decisions_block(&self) -> String {
+        let all = self.decisions();
+        if all.is_empty() {
+            return String::new();
+        }
+        let cited = self.cited_decisions();
+        let mut out = String::from(
+            "\n## Binding decisions to answer for\n\nBefore the verdict, write a line \
+             `DECISIONS:` and under it one line for each decision below, with where in the \
+             changed code it holds or what breaks it:\n\n    - D-1: kept — path/file.go:17\n    \
+             - D-2: not touched\n    - D-3: violated — path/file.go:84 does … before …\n\n\
+             `kept`: the change follows it, at that `path:line`. `not touched`: the change does \
+             not reach it. `violated`: the change goes against it — that alone is `VERDICT: \
+             CHANGES`. An approval that leaves out a decision marked `(cited by the task)` does \
+             not count.\n\n",
+        );
+        for (id, _) in &all {
+            match cited.contains(id) {
+                true => out.push_str(&format!("- {id} (cited by the task)\n")),
+                false => out.push_str(&format!("- {id}\n")),
+            }
+        }
+        out
+    }
+
     pub fn task_file(&self) -> &ContractFile {
         let name = format!("tasks/{}.md", self.task);
         self.files
@@ -501,6 +633,8 @@ impl Contract {
             .replace("{{task_id}}", &self.task)
             .replace("{{intake_id}}", &self.intake)
             .replace("{{handover_id}}", &self.manifest.id)
+            .replace("{{test_rule}}\n", test_rule())
+            .replace("{{change_scope}}\n", change_scope(self.agent_owns_task()))
             .replace("{{change_request_path}}", change_request_path)
             .replace("{{verifier_feedback}}\n", &feedback)
             .replace(
@@ -510,6 +644,7 @@ impl Contract {
             .replace("{{project_knowledge}}\n", &Self::knowledge_block(knowledge))
             .replace("{{reference_docs}}\n", &self.reference_block())
             .replace("{{protected_tests}}\n", &self.protected_tests)
+            .replace("{{new_tasks}}\n", &self.new_tasks)
             .replace("{{task_contract}}", self.task_file().text.trim_end())
             .replace("{{stage_context}}", &self.stage_context())
     }
@@ -523,11 +658,38 @@ impl Contract {
         test_command: &str,
         knowledge: &select::Selection,
     ) -> String {
+        self.review_prompt_with(
+            start,
+            test_command,
+            knowledge,
+            &Default::default(),
+            &[],
+            false,
+        )
+    }
+
+    /// [`Contract::review_prompt`] for a task the runs own (the default):
+    /// `changed` the protected tests the pass changed, `weakened` what
+    /// `guard::Guard::weakened` found short of a failure.
+    /// `no_change`: the work changed nothing since the task started, and
+    /// the reviewer is asked whether the task was already met (V153-001).
+    pub fn review_prompt_with(
+        &self,
+        start: &str,
+        test_command: &str,
+        knowledge: &select::Selection,
+        weakened: &super::guard::Weakened,
+        changed: &[String],
+        no_change: bool,
+    ) -> String {
         REVIEW_TEMPLATE
             .replace(
                 "{{review_scope}}\n",
                 self.review_scope.as_deref().unwrap_or(""),
             )
+            .replace("{{ownership}}\n", &self.ownership_block(weakened, changed))
+            .replace("{{decisions}}\n", &self.decisions_block())
+            .replace("{{no_change}}\n", if no_change { NO_CHANGE } else { "" })
             .replace("{{test_command}}", test_command)
             .replace("{{start}}", start)
             .replace("{{task_id}}", &self.task)
@@ -604,6 +766,37 @@ impl Contract {
             })
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+}
+
+/// The code prompt's rule on tests: an existing test may follow the
+/// change, as `guard::Guard::brief` says, but never lose a test.
+pub(crate) fn test_rule() -> &'static str {
+    "- Meet every acceptance criterion. Do not delete or weaken a test, an\n  \
+     assertion or a criterion to make the suite pass. Adding tests is fine.\n  \
+     Update an existing test only where your change makes its expectation\n  \
+     obsolete, as \"Tests you may update\" says — no change request for that.\n"
+}
+
+/// When the code agent writes a change request: anything the contract
+/// fixes, or — for a task the runs own — only what the stages fix.
+fn change_scope(owned: bool) -> &'static str {
+    if owned {
+        "The runs own this task file and the breakdown; the user settled\n\
+         01-outcome, 02-behavior and 03-solution. Where\n\
+         the task's own text — its output, acceptance criteria, constraints or\n\
+         `tests_may_change` — does not fit what the stages require, follow the\n\
+         stages and say what you did differently in your summary, under `Task\n\
+         changes`: that needs no change request. Only when something the stages\n\
+         fix must change — a requirement, a behavior row, a binding decision,\n\
+         the skeleton, \"Must not change\", the scope — or something outside this repository\n\
+         is needed, stop working on the code. Write a change request to\n\
+         `{{change_request_path}}` with these sections, then end your turn:\n"
+    } else {
+        "If the task cannot be done without changing something the contract fixes —\n\
+         an output, an interface, a binding decision, the skeleton, an acceptance\n\
+         criterion, the scope or the permissions — stop working on the code. Write a change request\n\
+         to `{{change_request_path}}` with these sections, then end your turn:\n"
     }
 }
 
@@ -688,7 +881,7 @@ pub(crate) mod tests {
         std::fs::write(d.join("04-breakdown.md"), BREAKDOWN).unwrap();
         std::fs::write(d.join("tasks/TASK-001.md"), task("TASK-001", "")).unwrap();
         std::fs::write(d.join("tasks/TASK-002.md"), task("TASK-002", "TASK-001")).unwrap();
-        for f in intake.files() {
+        for f in intake.user_files() {
             review::review(&intake, &f).unwrap();
             review::accept(&intake, &f, None).unwrap();
         }
@@ -891,7 +1084,7 @@ pub(crate) mod tests {
         let mut c = load(&f.root, "HANDOVER-001", "TASK-001").unwrap();
         let p = c.prompt(None, "CR.md", &[], "cargo test", &empty);
         assert!(
-            !p.contains("Tests you must not change") && !p.contains("{{"),
+            !p.contains("## Tests you may update") && !p.contains("{{"),
             "{p}"
         );
 
@@ -899,7 +1092,7 @@ pub(crate) mod tests {
         c.protected_tests = crate::run::guard::Guard::new(None, "cargo test", &[], &f.root)
             .brief(&tracked, &c.task_file().text);
         let p = c.prompt(None, "CR.md", &[], "cargo test", &empty);
-        let at = p.find("## Tests you must not change").expect("section");
+        let at = p.find("## Tests you may update").expect("section");
         assert!(at < p.find("## When the contract itself must change").unwrap());
         assert!(p.contains("- `internal/audit/writer_test.rs`"), "{p}");
     }
@@ -942,7 +1135,7 @@ pub(crate) mod tests {
                 && p.contains("### 04-breakdown.md (revision 1)")
         );
         assert!(!p.contains("### tasks/"), "other tasks are not context");
-        assert!(p.contains("to `CR.md`"));
+        assert!(p.contains("change request to\n`CR.md`"), "{p}");
         assert!(p.contains("Verification runs `cargo test` in this directory"));
         assert!(!p.contains("Verifier feedback") && !p.contains("{{"));
 

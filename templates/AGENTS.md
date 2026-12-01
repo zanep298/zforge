@@ -13,7 +13,7 @@ Work is agreed before it is built. zforge keeps the agreement in an **intake**
 worktree, so the user's checkout is never touched.
 
 ```
-intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → pack → [USER accepts all]
+intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → pack → [USER accepts 01–03; 04 + tasks are the runs']
           → readiness → [USER hands over] → run (code → verify, per task)
           → integration check → merge → knowledge index
 ```
@@ -25,9 +25,10 @@ intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → p
 | Show what is to be decided | `zforge intake pack <ID>` — brief, summaries, diffs, warnings | agent or user |
 | Accept or ask for changes | `zforge intake accept <ID> --all` (the whole intake, in dependency order), `zforge intake accept\|revise <ID> <file>` | **user, in a terminal** |
 | Check it can be handed over | `zforge readiness <ID>` | agent or user |
-| Hand over | `zforge handover <ID>` | **user, in a terminal** |
+| Hand over | automatic once an acceptance leaves the intake ready (`execution.after_accept`), or `zforge handover <ID>` (accepts what is still under review first) | **user, in a terminal** |
 | Build every task, then check integration | `zforge run <HANDOVER> [--async]` | agent or user |
 | Follow a run or a handover | `zforge run status\|log\|cancel <ID>` | agent or user |
+| Understand what was built | `zforge run walkthrough <HANDOVER>` — once the integration is verified: the change in execution order, by requirement and decision, with checked `path:line` | agent or user |
 | Record what is built | `zforge knowledge index` | agent or user |
 
 Accepting, asking for changes and handing over are the user's decisions. They
@@ -92,6 +93,7 @@ Load the file before starting that work:
 | Drafting the project's knowledge (onboarding) | `{{skills_dir}}/onboard.md` |
 | Writing tests | `{{skills_dir}}/write-tests-first.md` |
 | Implementing a task | `{{skills_dir}}/implement-minimal-patch.md` |
+| Before adding a function, type, table or endpoint; designing a solution | `{{skills_dir}}/design-for-reuse.md` |
 | Reviewing a change against its contract | `{{skills_dir}}/review-patch.md` |
 
 ---
@@ -160,8 +162,10 @@ at minimum `zforge status`, `zforge intake …`, `zforge readiness`,
 - **Tests first** — write the failing test before any production code
 - **Minimal patch** — only change what the task contract requires
 - **Fit the codebase** — the project's conventions and the nearest existing code decide structure, naming and error handling; general checklists only fill gaps
+- **Directions first** — a `DIR-nnn` item in the project's rules is where the user wants the code to go; it wins over conventions, rules and the existing code
+- **Reuse first** — before adding a function, type, table or endpoint, find the code that already does nearly the same and call or extend it; what differs between cases is data, not a second copy
 - **Generated code** — regenerate with the project's command; never hand-edit `DO NOT EDIT` files
 - **No scope creep** — work outside the contract's scope needs an amendment first
-- **Never weaken a test** — protected tests stay as they were; add new ones instead
+- **Never weaken a test** — no test or assertion removed; update an existing one only where the change makes its expectation obsolete
 - **No silent errors** — propagate errors explicitly; never swallow them
 - **Preserve public interfaces** — do not change signatures or error types unless the contract says so

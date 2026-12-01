@@ -1,7 +1,6 @@
 //! Executing one run (MOC-B TASK-004; REQ-004, REQ-005, REQ-006).
 //!
-//! [`create`] records a run for a handed-over task — refusing when the
-//! task's budget in that handover is used up — and [`execute`] carries it
+//! [`create`] records a run for a handed-over task and [`execute`] carries it
 //! out: worktree from where the task starts (the baseline, or its
 //! dependencies' outputs — `start`), then the v1 verifier loop
 //! (`orchestrator::verifier_loop::iterate`, flow `Contract`) with the agent
@@ -10,12 +9,15 @@
 //! Every step is an event in the run's log (`record`): each agent call with
 //! its cost and trace, each verification with the candidate it tested, and
 //! how the run ended. The agent is Claude (`claude` in the registry), run
-//! headless in the run's worktree, with `--max-budget-usd` set to what is
-//! left of the budget; an attempt whose cost is unknown counts its whole
-//! allotment as spent.
+//! headless in the run's worktree. Runs are not limited by cost: what each
+//! call reported is recorded, and an attempt whose cost is unknown adds
+//! nothing.
 
 use super::contract::{self, Contract};
-use super::record::{self, Run, RunEvent, RunKind, RunMeta, RunState, RunStatus, Start};
+use super::record::{
+    self, Evidence, ReviewEvidence, Run, RunEvent, RunKind, RunMeta, RunState, RunStatus, Start,
+};
+use super::scope::judge;
 use super::worktree;
 use crate::config::Config;
 use crate::orchestrator::agent_args::{named_agent_for, NamedAgent};
@@ -29,13 +31,11 @@ use std::path::{Path, PathBuf};
 
 /// The only runner for leaf tasks in Mốc B.
 pub const RUNNER: &str = "claude";
-/// Below this, no agent call is made: `--max-budget-usd` works in cents.
-const MIN_ALLOTMENT_USD: f64 = 0.01;
 /// Lines of test output handed back to the agent after a failed verification.
 const FEEDBACK_LINES: usize = 60;
-/// The result subtype Claude reports when `--max-budget-usd` stopped the
-/// agent.
-const BUDGET_EXHAUSTED: &str = "error_max_budget_usd";
+/// Prefix of a `verify_failed` entry for a pass that changed nothing
+/// since the task started and that no review found already met (V153-001).
+pub const NO_CHANGE: &str = "no change: ";
 
 /// Why a run stopped before the verifier loop finished.
 #[derive(Debug)]
@@ -77,7 +77,7 @@ pub fn spent_before(project_root: &Path, intake: &str, handover: &str, task: &st
 
 /// Record a new run of `task` from handover `handover_id`. The contract is
 /// loaded and verified first, so a tampered snapshot or a dependency
-/// without a verified output creates nothing; so does a used-up budget.
+/// without a verified output creates nothing.
 pub fn create(
     project_root: &Path,
     handover_id: &str,
@@ -134,15 +134,6 @@ fn record_run(
     retry_of: Option<&str>,
     start: Option<Start>,
 ) -> Result<Run> {
-    let spent = spent_before(project_root, &c.intake, &c.manifest.id, task)?;
-    let left = c.manifest.policy.budget_usd - spent;
-    if left < MIN_ALLOTMENT_USD {
-        bail!(
-            "budget of {task} in {} is used up (${spent:.2} of ${:.2}); hand over again to continue",
-            c.manifest.id,
-            c.manifest.policy.budget_usd
-        );
-    }
     let baseline = c.manifest.baseline.commit.clone();
     // One run of a task at a time in a handover (MOC-C REQ-008).
     let _claim =
@@ -157,7 +148,7 @@ fn record_run(
         worktree: worktree::path_for(project_root, id),
         branch: worktree::branch_name(task, id),
         baseline_commit: baseline.clone(),
-        budget_usd: left,
+        budget_usd: None,
         max_iterations: c.manifest.policy.max_iterations.max(1),
         retry_of: retry_of.map(str::to_string),
         start: start.clone(),
@@ -242,9 +233,16 @@ fn prepare(project_root: &Path, meta: &RunMeta) -> Result<(Contract, Config, Age
     }
     // Told before the first attempt, from the tree the agent starts on: a
     // protected test edited by mistake costs a whole attempt.
-    contract.protected_tests = guard_for(&config, &contract, &wt.path).brief(
-        &super::guard::tracked(&wt.path)?,
-        &contract.task_file().text,
+    let guard = guard_for(&config, &contract, &wt.path);
+    let tracked = super::guard::tracked(&wt.path)?;
+    contract.protected_tests = guard.brief(&tracked, &contract.task_file().text);
+    let intake = crate::intake::Intake::open(project_root, &meta.intake)?;
+    let added = super::added::list(&intake, &contract.manifest.id)?.len();
+    contract.new_tasks = super::added::brief(
+        contract.agent_owns_task(),
+        &contract.task,
+        &super::added::dir(&super::record::Run::open(project_root, &meta.id)?),
+        config.execution.max_added_tasks.saturating_sub(added),
     );
     report_claude_config(
         &meta.id,
@@ -344,15 +342,6 @@ fn work(
 
     let code = |n: u32, prev: Option<&VerifyOutcome>| -> Result<()> {
         interrupted()?;
-        let state = run.state()?;
-        let left = meta.budget_usd - state.cost_usd;
-        if left < MIN_ALLOTMENT_USD {
-            return Err(Halt::Blocked(format!(
-                "budget: ${:.2} of ${:.2} used",
-                state.cost_usd, meta.budget_usd
-            ))
-            .into());
-        }
         let feedback = prev.map(|p| feedback_text(p, &last_output.borrow()));
         let prompt = contract.prompt(
             feedback.as_deref(),
@@ -361,11 +350,11 @@ fn work(
             &config.project.test_command,
             &knowledge,
         );
-        eprintln!("{}: attempt {n} (up to ${left:.2})", run.id);
+        eprintln!("{}: attempt {n}", run.id);
         run.append(&RunEvent::AttemptStarted {
             at: Utc::now(),
             n,
-            allotted_usd: left,
+            allotted_usd: None,
         })?;
         let called = call_agent(&Call {
             run,
@@ -376,7 +365,6 @@ fn work(
             phase: "code",
             attempt: n,
             prompt: &prompt,
-            left_usd: left,
             timeout_secs,
             knowledge_revisions: &knowledge_revisions,
             knowledge_items: &knowledge.items,
@@ -385,7 +373,7 @@ fn work(
             at: Utc::now(),
             n,
             exit_code: called.out.exit_code,
-            allotted_usd: left,
+            allotted_usd: None,
             cost_usd: called.cost_usd,
         })?;
         interrupted()?;
@@ -393,14 +381,6 @@ fn work(
         // change it. A change request ends the run; the user decides.
         if let Some(reason) = amendment_requested(&change_request, &meta.intake, &known) {
             return Err(Halt::Blocked(reason).into());
-        }
-        if called.budget_exhausted {
-            let used = run.state()?.cost_usd;
-            return Err(Halt::Blocked(format!(
-                "budget: ${used:.2} of ${:.2} used",
-                meta.budget_usd
-            ))
-            .into());
         }
         if called.out.timed_out {
             return Err(Halt::Failed(format!("agent timed out after {timeout_secs}s")).into());
@@ -414,30 +394,53 @@ fn work(
     let verify = || -> Result<VerifyOutcome> {
         interrupted()?;
         run.append(&RunEvent::VerifyStarted { at: Utc::now() })?;
-        eprintln!("{}: verifying — {}", run.id, config.project.test_command);
+        // Only what the change can reach (`project.test_scope`).
+        let scoped = super::scope::verify_command(config, &work_dir, &start);
+        eprintln!("{}: verifying — {}", run.id, scoped.command);
         let result = crate::runner::run_with_language(
-            &config.project.test_command,
+            &scoped.command,
             &work_dir,
             config.execution.test_timeout_secs,
             &config.project.language,
         );
         interrupted()?;
         let result = result?;
+        let judged = judge(
+            project_root,
+            &run.id,
+            &start,
+            config,
+            &contract.manifest.known_failures,
+            &scoped,
+            &result,
+        );
+        let known = judged.known.clone();
         let candidate = crate::evidence::fingerprint(&work_dir)
             .hash()
             .map(String::from);
-        *last_output.borrow_mut() = result.raw_output.clone();
+        *last_output.borrow_mut() = match &judged.note {
+            Some(note) => format!("{}\n\n{note}", result.raw_output),
+            None => result.raw_output.clone(),
+        };
         // ONBOARD TASK-011: a non-zero exit still verifies when every
         // failing name the runner read is on the handover's pinned
         // known-failure list; unreadable output (no names at all) never
         // passes this way (AC-03). The agent's feedback — `failed_names`
         // below — never names a known failure (AC-02); the full raw list
         // still goes into `verify_failed`'s record.
-        let tolerance = super::known_failures::evaluate(
-            &contract.manifest.known_failures,
+        let mut tolerance = super::known_failures::evaluate(
+            &known,
             result.passed && !result.timed_out,
             &result.failed_names,
         );
+        // Only the pinned list can be suggested for dropping.
+        tolerance
+            .known_passing
+            .retain(|k| contract.manifest.known_failures.contains(k));
+        // A package whose tests never ran is not checked, not tolerated.
+        tolerance
+            .tolerated
+            .retain(|t| !judged.not_checked.contains(t));
         let outcome = VerifyOutcome {
             passed: tolerance.passes && !result.timed_out,
             total_tests: result.total_tests,
@@ -448,40 +451,65 @@ fn work(
         };
         match (outcome.passed, candidate) {
             (true, Some(candidate)) => {
+                let mut reviewed: Option<&str> = None;
+                let mut decisions = Vec::new();
                 let changed = guard
                     .changed(&work_dir, &start)
                     .map_err(|e| Halt::Failed(format!("could not check the tests: {e:#}")))?;
-                if !changed.is_empty() {
+                // Protected tests may follow the change; none may be lost.
+                let weakened = guard
+                    .weakened(&work_dir, &start, &changed)
+                    .map_err(|e| Halt::Failed(format!("could not check the tests: {e:#}")))?;
+                if !weakened.removed.is_empty() {
                     return refused_pass(
                         run,
                         &last_output,
                         outcome,
                         candidate,
-                        changed
+                        weakened
+                            .removed
                             .iter()
-                            .map(|p| format!("protected test changed: {p}"))
+                            .map(|p| format!("protected test removed: {p}"))
                             .collect(),
                         format!(
-                            "The tests passed, but these test files differ from where this task \
-                             started:\n{}\n\nRestore them. A task may not change existing tests \
-                             unless its contract lists them under `tests_may_change`; if the \
-                             contract has to change, write a change request instead.",
-                            bullets(&changed)
+                            "The tests passed, but tests were lost from protected test files \
+                             since this task started:\n{}\n\nRestore them. You may update a \
+                             protected test's expectations, but never delete or rename the file \
+                             or remove a test or case.",
+                            bullets(&weakened.removed)
                         ),
                     );
                 }
-                if review {
-                    let state = run.state()?;
-                    let left = meta.budget_usd - state.cost_usd;
-                    if left < MIN_ALLOTMENT_USD {
-                        return Err(Halt::Blocked(format!(
-                            "budget: nothing left to review the passing work (${:.2} of ${:.2} used)",
-                            state.cost_usd, meta.budget_usd
-                        ))
-                        .into());
-                    }
-                    let prompt =
-                        contract.review_prompt(&start, &config.project.test_command, &knowledge);
+                // A pass that changed nothing is not the task's output
+                // unless a reviewer finds the task already met (V153-001).
+                let files = super::output::changed(&work_dir, &start).map_err(|e| {
+                    Halt::Failed(format!("could not tell what the work changed: {e:#}"))
+                })?;
+                let no_change = files.is_empty();
+                // A protected test left with fewer assertions is always
+                // reviewed.
+                let why_review = if no_change {
+                    Some("nothing changed since the task started")
+                } else if !weakened.fewer_assertions.is_empty() {
+                    Some("a protected test has fewer assertions")
+                } else if review {
+                    Some(if contract.review.is_some() {
+                        "the task's review: true"
+                    } else {
+                        "execution.review"
+                    })
+                } else {
+                    None
+                };
+                if let Some(why) = why_review {
+                    let prompt = contract.review_prompt_with(
+                        &start,
+                        &config.project.test_command,
+                        &knowledge,
+                        &weakened,
+                        &changed,
+                        no_change,
+                    );
                     let verdict = super::review::review(
                         &Call {
                             run,
@@ -490,16 +518,37 @@ fn work(
                             base,
                             work_dir: &work_dir,
                             phase: "review",
-                            attempt: state.reviews + 1,
+                            attempt: run.state()?.reviews + 1,
                             prompt: &prompt,
-                            left_usd: left,
                             timeout_secs,
                             knowledge_revisions: &knowledge_revisions,
                             knowledge_items: &knowledge.items,
                         },
                         &candidate,
+                        &contract.cited_decisions(),
                     )?;
                     interrupted()?;
+                    if !verdict.approved && no_change {
+                        let mut failed =
+                            vec![format!("{NO_CHANGE}nothing changed since the task started")];
+                        failed.extend(verdict.findings.iter().map(|f| format!("review: {f}")));
+                        return refused_pass(
+                            run,
+                            &last_output,
+                            outcome,
+                            candidate,
+                            failed,
+                            format!(
+                                "The tests passed, but you changed no file since this task \
+                                 started, and the review did not find the task already met:\n{}\n\n\
+                                 Make the change the contract asks for. If it cannot be made \
+                                 within the contract, write a change request instead.",
+                                bullets(&verdict.findings)
+                            ),
+                        );
+                    }
+                    reviewed = Some(why);
+                    decisions = verdict.decisions.clone();
                     if !verdict.approved {
                         return refused_pass(
                             run,
@@ -527,12 +576,32 @@ fn work(
                 let commit = super::output::seal(&work_dir, &message, &candidate).map_err(|e| {
                     Halt::Failed(format!("tests passed but the output was not sealed: {e:#}"))
                 })?;
+                let review = match reviewed {
+                    Some(why) => ReviewEvidence::Approved { why: why.into() },
+                    None => ReviewEvidence::Skipped {
+                        why: if contract.review == Some(false) {
+                            "the task's review: false".into()
+                        } else {
+                            "execution.review is off".into()
+                        },
+                    },
+                };
                 run.append(&RunEvent::Verified {
                     at: Utc::now(),
                     candidate,
                     commit: Some(commit),
                     tolerated: tolerance.tolerated,
                     known_passing: tolerance.known_passing,
+                    tests_changed: changed.clone(),
+                    evidence: Some(Evidence {
+                        commands: vec![scoped.command.clone()],
+                        packages: scoped.packages.clone(),
+                        baseline_tolerated: judged.baseline_tolerated.clone(),
+                        not_checked: judged.not_checked.clone(),
+                        changed_files: Some(files.len()),
+                        review,
+                        decisions,
+                    }),
                 })?;
             }
             (true, None) => {
@@ -543,6 +612,7 @@ fn work(
             }
             (false, candidate) => {
                 let mut failed_tests = result.failed_names.clone();
+                failed_tests.extend(judged.note.clone());
                 if result.timed_out {
                     failed_tests.push(format!(
                         "(test suite timed out after {}s; raise execution.test_timeout_secs)",
@@ -656,7 +726,8 @@ fn bullets(items: &[String]) -> String {
 
 /// A caught SIGINT/SIGTERM/SIGHUP stops the run (see `process::catch_interrupts`).
 fn interrupted() -> Result<()> {
-    match crate::process::take_interrupt() {
+    // Peeked, not taken: every parallel run of a loop must see it.
+    match crate::process::interrupt_pending() {
         Some(sig) => Err(Halt::Cancelled(format!("interrupted by signal {sig}")).into()),
         None => Ok(()),
     }
@@ -673,7 +744,6 @@ pub(super) struct Call<'a> {
     pub phase: &'a str,
     pub attempt: u32,
     pub prompt: &'a str,
-    pub left_usd: f64,
     pub timeout_secs: u64,
     /// The pinned knowledge files (and revisions) this call's prompt was
     /// drawn from, and the item IDs it actually included (ONBOARD
@@ -690,8 +760,6 @@ pub(super) struct Called {
     pub cost_usd: Option<f64>,
     /// The client's own account of an error result, if it gave one.
     pub error: Option<String>,
-    /// The client stopped the agent at `--max-budget-usd`.
-    pub budget_exhausted: bool,
 }
 
 impl Called {
@@ -707,7 +775,7 @@ impl Called {
 
 pub(super) fn call_agent(c: &Call) -> Result<Called> {
     let model = model_for(c.config, c.project_root, c.phase);
-    let (spec, named) = agent_spec(c.base, c.work_dir, c.left_usd, c.phase, model.as_deref());
+    let (spec, named) = agent_spec(c.base, c.work_dir, c.phase, model.as_deref());
     let out = spawn::spawn_agent_in(&spec, c.prompt, c.timeout_secs, c.work_dir)?;
     let trace = crate::trace::from_invocation(crate::trace::Invocation {
         task_id: &c.run.id,
@@ -736,7 +804,6 @@ pub(super) fn call_agent(c: &Call) -> Result<Called> {
     let result = trace.observed.as_ref().and_then(|o| o.result.as_ref());
     let cost_usd = result.and_then(|r| r.cost_usd);
     let error = result.and_then(|r| r.message.clone());
-    let budget_exhausted = result.is_some_and(|r| r.subtype == BUDGET_EXHAUSTED);
     if let Err(e) = crate::trace::log::append(&super::runs_dir(c.project_root), &trace) {
         eprintln!("warning: trace not recorded: {e:#}");
     }
@@ -744,17 +811,15 @@ pub(super) fn call_agent(c: &Call) -> Result<Called> {
         out,
         cost_usd,
         error,
-        budget_exhausted,
     })
 }
 
 /// Registered Claude spec, run headless in the worktree: permission bypass,
 /// the phase's named agent when the worktree has one, the phase's
-/// configured model, and the budget left.
+/// configured model.
 fn agent_spec(
     base: &AgentSpec,
     work_dir: &Path,
-    left_usd: f64,
     phase: &str,
     model: Option<&str>,
 ) -> (AgentSpec, NamedAgent) {
@@ -766,8 +831,6 @@ fn agent_spec(
     if let Some(model) = model {
         args.extend(model_args::model_args_for_agent(RUNNER, model));
     }
-    args.push("--max-budget-usd".into());
-    args.push(format!("{left_usd:.2}"));
     spec.args = args;
     (spec, named)
 }

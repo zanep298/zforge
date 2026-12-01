@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-const OUTCOME: &str = "# F-1 — Outcome\n\n## Vấn đề\nCần lọc.\n\n## Yêu cầu\n\n- REQ-001: lọc theo trạng thái\n\n## Câu hỏi còn mở\n\n- [x] trạng thái archived có tính không?\n";
+const OUTCOME: &str = "---\ntasks: user\n---\n# F-1 — Outcome\n\n## Vấn đề\nCần lọc.\n\n## Yêu cầu\n\n- REQ-001: lọc theo trạng thái\n\n## Câu hỏi còn mở\n\n- [x] trạng thái archived có tính không?\n";
 const BEHAVIOR: &str =
     "# F-1 — Behavior\n\n## Tình huống\nREQ-001: status=open trả task open.\n\n## Câu hỏi còn mở\n";
 const SOLUTION: &str =
@@ -414,4 +414,49 @@ fn a_small_intake_is_reviewed_accepted_and_handed_over() {
     assert_eq!(pinned.len(), EVERY_FILE.len(), "every stage is pinned");
     let config = zforge::config::load_from(&p.root.join(".zforge/config.yaml")).unwrap();
     zforge::intake::handover::create(&p.intake(), &p.root, &[], &config, &pinned, None).unwrap();
+}
+
+/// `/handover` with files under review accepts exactly what the user was
+/// shown: when what is under review moved since, nothing is recorded.
+#[test]
+fn accept_and_hand_over_refuses_what_was_not_shown() {
+    let p = Project::new(&[]);
+    let out = p.zforge(&["intake", "review", "F-1", "--all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let config = zforge::config::load_from(&p.root.join(".zforge/config.yaml")).unwrap();
+    let who = zforge::intake::record::Decider::terminal(None);
+    let pending = zforge::intake::handover::pending(&p.intake()).unwrap();
+    assert_eq!(pending.len(), EVERY_FILE.len());
+
+    let err = zforge::intake::handover::accept_and_create_as(
+        &p.intake(),
+        &p.root,
+        &[],
+        &config,
+        &pending[1..],
+        &who,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        err.to_string().contains("changed after they were shown"),
+        "{err}"
+    );
+    assert_eq!(
+        zforge::intake::handover::pending(&p.intake()).unwrap(),
+        pending
+    );
+
+    let done = zforge::intake::handover::accept_and_create_as(
+        &p.intake(),
+        &p.root,
+        &[],
+        &config,
+        &pending,
+        &who,
+    )
+    .unwrap();
+    assert!(done.accepted.iter().all(|(_, r)| r.is_ok()));
+    let m = done.handover.unwrap();
+    assert_eq!(m.files, pending);
 }

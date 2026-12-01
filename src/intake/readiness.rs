@@ -70,7 +70,6 @@ pub fn check(
     requested: &[String],
     config: &Config,
 ) -> Result<Readiness> {
-    let execution = &config.execution;
     let statuses = review::statuses(intake)?;
     let all_tasks: Vec<String> = statuses.iter().filter_map(|s| task_id(&s.file)).collect();
     for t in requested {
@@ -95,7 +94,32 @@ pub fn check(
     let mut problems = Vec::new();
     let in_handover =
         |file: &str| STAGES.contains(&file) || task_id(file).is_some_and(|t| scope.contains(&t));
+    // The runs own the breakdown and tasks (the default; `tasks: user` in
+    // the accepted outcome keeps them with the user): each is pinned as it is
+    // now, without review or acceptance (`agent_pin`).
+    let agent = statuses
+        .iter()
+        .find(|s| s.file == lint::OUTCOME)
+        .and_then(|s| s.accepted.as_ref())
+        .map(|a| record::read_snapshot(intake, lint::OUTCOME, a.revision))
+        .transpose()?
+        .is_some_and(|t| lint::agent_owns_tasks(&t));
     for s in &statuses {
+        if agent && lint::run_owned(&s.file) {
+            match std::fs::read_to_string(intake.dir.join(&s.file)) {
+                Ok(text) => {
+                    if in_handover(&s.file) {
+                        pinned.push(agent_pin(s, &text));
+                    }
+                    texts.insert(s.file.clone(), text);
+                }
+                Err(_) if in_handover(&s.file) => {
+                    problems.push(format!("{} is missing", s.file));
+                }
+                Err(_) => {}
+            }
+            continue;
+        }
         if let Some(a) = &s.accepted {
             texts.insert(
                 s.file.clone(),
@@ -224,14 +248,6 @@ pub fn check(
 
     b.check("git work tree", git_problems(project_root));
     b.check(
-        "execution budget",
-        match execution.budget_usd {
-            Some(usd) if usd > 0.0 => Vec::new(),
-            _ => vec!["no budget: set `execution.budget_usd` in .zforge/config.yaml".into()],
-        },
-    );
-
-    b.check(
         "test command",
         match config.project.test_command.trim().is_empty() {
             false => Vec::new(),
@@ -249,6 +265,7 @@ pub fn check(
         "up to date with upstream",
         accepted_before_upstream(intake, &pinned, &metas, &texts)?
             .into_iter()
+            .filter(|(file, _)| !(agent && task_id(file).is_some()))
             .map(|(file, why)| {
                 format!(
                     "{why}; review it again (`zforge intake review {} {file}`) and accept it if it still holds",
@@ -417,11 +434,35 @@ pub fn stale_reasons(intake: &Intake) -> Result<BTreeMap<String, Vec<String>>> {
             sha256: a.sha256.clone(),
         });
     }
+    // Tasks the runs own are pinned afresh by every handover: never stale.
+    let agent = intake.agent_owns_tasks();
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (file, why) in accepted_before_upstream(intake, &pinned, &metas, &texts)? {
+        if agent && lint::run_owned(&file) {
+            continue;
+        }
         out.entry(file).or_default().push(why);
     }
     Ok(out)
+}
+
+/// The pin of a breakdown or task the runs own at its current `text`:
+/// the revision already holding exactly that text (in force or under
+/// review), else the next one, which the handover writes
+/// (`handover::write_manifest`).
+pub(crate) fn agent_pin(s: &super::status::DocStatus, text: &str) -> Pinned {
+    let sha256 = super::hash::sha256(text);
+    let revision = [&s.accepted, &s.in_review]
+        .into_iter()
+        .flatten()
+        .find(|r| r.sha256 == sha256)
+        .map(|r| r.revision)
+        .unwrap_or(s.last_revision + 1);
+    Pinned {
+        file: s.file.clone(),
+        revision,
+        sha256,
+    }
 }
 
 /// The files of [`stale_reasons`].
@@ -698,7 +739,7 @@ mod tests {
         let i = crate::intake::review::create(root, "F").unwrap();
         std::fs::write(
             i.dir.join("01-outcome.md"),
-            "# F — Outcome\n\n## Requirements\n\n- REQ-001: does a thing\n\n## Open questions\n",
+            "---\ntasks: user\n---\n# F — Outcome\n\n## Requirements\n\n- REQ-001: does a thing\n\n## Open questions\n",
         )
         .unwrap();
         std::fs::write(
@@ -900,7 +941,8 @@ mod tests {
 
     // ─── D6 item by item (amended 12/10/2026) ───────────────────────────
 
-    const OUTCOME_ITEMS: &str = "# F — Outcome\n\n## Summary\nAdd and sub.\n\n## Requirements\n\n\
+    const OUTCOME_ITEMS: &str =
+        "---\ntasks: user\n---\n# F — Outcome\n\n## Summary\nAdd and sub.\n\n## Requirements\n\n\
         - REQ-001: add returns the sum\n  - negative numbers too\n\
         - REQ-002: sub returns the difference\n\n## Must not change\n\n- the CLI flags\n\n\
         ## Out of scope\n\n- floats\n\n## Open questions\n";

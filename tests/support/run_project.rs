@@ -69,7 +69,7 @@ impl Project {
         for (f, text) in files {
             std::fs::write(i.dir.join(f), text).unwrap();
         }
-        for f in i.files() {
+        for f in i.user_files() {
             review::review(&i, &f).unwrap();
             review::accept(&i, &f, None).unwrap();
         }
@@ -101,7 +101,7 @@ impl Project {
             root.join(".zforge/config.yaml"),
             format!(
                 "project:\n  name: t\n  language: shell\n  test_command: \"sh test.sh\"\n\
-                 execution:\n  budget_usd: {budget}\n  max_iterations: {iterations}\n"
+                 execution:\n  budget_usd: {budget}\n  max_iterations: {iterations}\n  parallel: 1\n"
             ),
         )
         .unwrap();
@@ -170,7 +170,7 @@ impl Project {
         for (id, deps) in tasks {
             std::fs::write(d.join(format!("tasks/{id}.md")), task(id, deps)).unwrap();
         }
-        for f in i.files() {
+        for f in i.user_files() {
             review::review(&i, &f).unwrap();
             review::accept(&i, &f, None).unwrap();
         }
@@ -189,8 +189,11 @@ impl Project {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains(from), "{file} has no {from:?}");
         std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
-        review::review(&i, file).unwrap();
-        review::accept(&i, file, None).unwrap();
+        // What the runs own is pinned by the next handover as it is.
+        if i.user_files().iter().any(|f| f == file) {
+            review::review(&i, file).unwrap();
+            review::accept(&i, file, None).unwrap();
+        }
     }
 
     /// Hand every task over again: the next `HANDOVER-nnn`. Files that
@@ -313,9 +316,12 @@ pub fn err(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// Fix `lib.sh` and leave a file of its own (`agent-<pid>.log`, so outputs
+/// merged together never conflict on it), so a task starting where `lib.sh`
+/// is already fixed still changes something (V153-001).
 pub fn fix_and_report() -> String {
     format!(
-        "printf '{}' > lib.sh\ncat {FIXTURE}",
+        "printf '{}' > lib.sh\necho \"$$\" > \"agent-$$.log\"\ncat {FIXTURE}",
         FIX.trim_end().replace('%', "%%") + "\\n"
     )
 }

@@ -233,6 +233,7 @@ mod tests {
                 language: "go".into(),
                 test_command: format!("sh {}", tmp.path().join("fake_go_test.sh").display()),
                 integration_command: None,
+                test_scope: Default::default(),
             },
             paths: Default::default(),
             runner: Default::default(),

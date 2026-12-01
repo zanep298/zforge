@@ -12,9 +12,6 @@ depends_on: []
      refer to REQ, situation and decision IDs (REQ-001, situation 3, D-2)
      instead of retelling them; one line per output and per criterion.
      depends_on: the tasks whose output this task builds on.
-     If the contract lets the task change an existing test file, add
-     `tests_may_change: [path/to/test]` to the frontmatter and say why under
-     Constraints.
      `review: true` has a second agent review this task's passing work even
      when the project's execution.review is off — use it for risky tasks;
      `review: false` skips the review for this task. -->
@@ -22,6 +19,8 @@ depends_on: []
 ## Goal
 
 ## Input
+
+<!-- Include the existing code this task calls or extends, by path. -->
 
 ## Output
 

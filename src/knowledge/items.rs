@@ -8,6 +8,12 @@
 //! does not start this way, or has no such trailing citation list, is
 //! reported separately ([`Unparsed`]) so `lint` can refuse it — but only
 //! outside "Open questions", where a plain checklist item is expected.
+//!
+//! A direction (`DIR-` and a number, in `rules.md`) is the exception: it
+//! says where the user wants the code to go, which the code may not show
+//! yet, so it needs no evidence. The user writes it; it is reviewed and
+//! accepted like any item, never goes stale, and outranks what was drawn
+//! from the code ([`is_direction`]).
 //! A `## ` heading shown inside a fenced code block is an example, not a
 //! section, matching `intake::lint::sections`.
 
@@ -54,7 +60,7 @@ pub struct Unparsed {
 fn item_start_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"^\s*[-*]\s+(?:\*\*)?((?:DOM|CONV|RULE)-\d+)(?:\*\*)?:\s*(.*)$")
+        Regex::new(r"^\s*[-*]\s+(?:\*\*)?((?:DOM|CONV|RULE|DIR)-\d+)(?:\*\*)?:\s*(.*)$")
             .expect("static regex")
     })
 }
@@ -77,6 +83,13 @@ fn evidence_re() -> &'static Regex {
 fn cite_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"^(.+):(\d+)(?:-(\d+))?$").expect("static regex"))
+}
+
+/// Whether `id` is a direction (`DIR-nnn`): the user's statement of where
+/// the code should go, held without evidence and above the items drawn
+/// from the code.
+pub fn is_direction(id: &str) -> bool {
+    id.starts_with("DIR-")
 }
 
 /// `pinned:` from a knowledge file's frontmatter — the commit its items
@@ -174,6 +187,25 @@ pub fn parse(text: &str) -> Parsed {
                 }
                 acc.push_str(lines[j].trim());
                 j += 1;
+            }
+            let cited = evidence_re()
+                .captures(&acc)
+                .map(|ev| (ev["body"].trim().to_string(), parse_cites(&ev["cites"])))
+                .filter(|(_, cites)| !cites.is_empty());
+            if is_direction(&id) {
+                // Evidence is optional: a closing parenthesis that is not a
+                // citation list is part of the text.
+                let (text, evidence) = cited.unwrap_or_else(|| (acc.clone(), Vec::new()));
+                parsed.items.push(Item {
+                    id,
+                    file: String::new(),
+                    section: section.clone(),
+                    text,
+                    evidence,
+                    line: file_line,
+                });
+                i = j;
+                continue;
             }
             match evidence_re().captures(&acc) {
                 Some(ev) => {
@@ -319,7 +351,8 @@ pub fn replace_item(text: &str, id: &str, new_line: &str) -> Option<String> {
     Some(format!("{prefix}{new_body}"))
 }
 
-/// `DOM-`, `CONV-` or `RULE-` — the prefix items in `rel` must use.
+/// `DOM-`, `CONV-` or `RULE-` — the prefix items in `rel` must use
+/// (`rules.md` also holds the `DIR-` directions).
 pub fn expected_prefix(rel: &str) -> Option<&'static str> {
     match rel {
         "domain.md" => Some("DOM"),
@@ -391,6 +424,23 @@ mod tests {
         assert_eq!(p.unparsed.len(), 1);
         assert_eq!(p.unparsed[0].id.as_deref(), Some("DOM-004"));
         assert_eq!(p.unparsed[0].line, 3);
+    }
+
+    #[test]
+    fn a_direction_needs_no_evidence() {
+        let text = "## Direction\n- DIR-001: Campaign behavior is shared; a type turns it on\n  by config (not by a module of its own).\n- DIR-002: Errors go through apperror. (pkg/apperror/error.go:10)\n- RULE-001: no evidence\n";
+        let p = parse(text);
+        assert_eq!(p.items.len(), 2);
+        assert!(is_direction(&p.items[0].id) && p.items[0].evidence.is_empty());
+        assert_eq!(
+            p.items[0].text,
+            "Campaign behavior is shared; a type turns it on by config (not by a module of its own)."
+        );
+        assert_eq!(p.items[1].text, "Errors go through apperror.");
+        assert_eq!(p.items[1].evidence[0].path, "pkg/apperror/error.go");
+        // Only a direction is excused.
+        assert_eq!(p.unparsed[0].id.as_deref(), Some("RULE-001"));
+        assert_eq!(line_id("- DIR-001: x").as_deref(), Some("DIR-001"));
     }
 
     #[test]

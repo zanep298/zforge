@@ -92,6 +92,7 @@ pub fn create_on(project_root: &Path, run: &str, branch: &str, commit: &str) -> 
         );
     }
 
+    let _lock = worktree_lock();
     ensure_ignored(project_root)?;
     std::fs::create_dir_all(project_root.join(WORKTREES_DIR))?;
     let path_arg = path.to_string_lossy().into_owned();
@@ -107,6 +108,14 @@ pub fn create_on(project_root: &Path, run: &str, branch: &str, commit: &str) -> 
         bail!("could not create the worktree for {run}: {why}");
     }
     Ok(Worktree { path, branch })
+}
+
+/// One `git worktree add|remove|prune` at a time in this process: a feature
+/// loop's parallel runs share `.git/worktrees`.
+static WORKTREE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn worktree_lock() -> std::sync::MutexGuard<'static, ()> {
+    WORKTREE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Best-effort cleanup after `git worktree add` failed part-way.
@@ -127,7 +136,10 @@ pub fn remove(project_root: &Path, worktree: &Worktree, force: bool) -> Result<(
         args.push("--force");
     }
     args.push(&path_arg);
-    let out = git(project_root, &args)?;
+    let out = {
+        let _lock = worktree_lock();
+        git(project_root, &args)?
+    };
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
         if why.contains("modified or untracked files") {
@@ -145,6 +157,7 @@ pub fn remove(project_root: &Path, worktree: &Worktree, force: bool) -> Result<(
 /// Forget worktrees whose directory is gone (`git worktree prune`), so git
 /// no longer counts their branches as checked out. Best-effort.
 pub fn prune(project_root: &Path) {
+    let _lock = worktree_lock();
     let _ = git(project_root, &["worktree", "prune"]);
 }
 

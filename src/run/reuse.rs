@@ -19,6 +19,11 @@
 //! names the run it reuses — so the new handover's state, knowledge and
 //! integration all come from records as usual. Integration runs are never
 //! reused: they call no agent and cost nothing to repeat.
+//!
+//! A run verified before its evidence was recorded passed weaker checks:
+//! it is reused only if its output changed something since it started and
+//! nothing it tolerated was a package whose tests never ran ([`trusted`];
+//! V153-001, V153-002). Its record stays as it is.
 
 use super::contract::{self, Handover};
 use super::record::{self, Run, RunEvent, RunKind, RunMeta, RunState, RunStatus};
@@ -133,7 +138,8 @@ pub fn find(
             && meta.kind == RunKind::Task
             && meta.task == task
             && state.status == RunStatus::Verified
-            && state.output.is_some();
+            && state.output.is_some()
+            && trusted(project_root, meta, state);
         if !candidate {
             continue;
         }
@@ -157,6 +163,32 @@ pub fn find(
         }
     }
     Ok(None)
+}
+
+/// Whether a verified run's output may stand in for a new run under the
+/// checks a run passes now. One that recorded its evidence passed them; an
+/// older one only if its output changed the tree it started from and it
+/// tolerated no package failure (`<pkg> [... failed]` — the name is all an
+/// older record keeps).
+fn trusted(project_root: &Path, meta: &RunMeta, state: &RunState) -> bool {
+    if state.evidence.is_some() {
+        return true;
+    }
+    if state
+        .tolerated
+        .iter()
+        .any(|t| t.contains(" [") && t.ends_with("failed]"))
+    {
+        return false;
+    }
+    let Some(output) = &state.output else {
+        return false;
+    };
+    let tree = |c: &str| super::git::ok(project_root, &["rev-parse", &format!("{c}^{{tree}}")]);
+    match (tree(output), tree(meta.start_commit())) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => false,
+    }
 }
 
 /// Record that `task` in `h` reuses `from` (found by [`find`]).
@@ -184,7 +216,7 @@ pub fn record(
         worktree: worktree::path_for(project_root, id),
         branch: old.branch.clone(),
         baseline_commit: h.manifest.baseline.commit.clone(),
-        budget_usd: 0.0,
+        budget_usd: None,
         max_iterations: 0,
         retry_of: None,
         start: old.start.clone(),
@@ -231,7 +263,7 @@ mod tests {
                 },
                 policy: Policy {
                     max_iterations: 1,
-                    budget_usd: 1.0,
+                    budget_usd: Some(1.0),
                 },
                 delivery: String::new(),
             },
@@ -340,5 +372,74 @@ mod tests {
         for t in ["A", "B", "C", "D"] {
             assert_ne!(key_with(&scope, "base", t), base(t), "{t}");
         }
+    }
+
+    /// V153-001/002: a run verified before evidence was recorded is reused
+    /// only if its output changed its start and it tolerated no package
+    /// failure; one with evidence passed today's checks.
+    #[test]
+    fn an_older_run_is_trusted_only_if_it_passes_todays_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| crate::run::git::ok(root, args).unwrap();
+        git(&["init", "-q", "-b", "main", "."]);
+        std::fs::write(root.join("a.txt"), "1").unwrap();
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "empty",
+        ]);
+        let empty = git(&["rev-parse", "HEAD"]);
+        std::fs::write(root.join("a.txt"), "2").unwrap();
+        git(&[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-qam",
+            "work",
+        ]);
+        let work = git(&["rev-parse", "HEAD"]);
+
+        let meta: RunMeta = serde_yaml::from_str(&format!(
+            "id: RUN-001\ncreated_at: 2026-10-01T00:00:00Z\nintake: F\nhandover: HANDOVER-001\n\
+             task: TASK-001\nmanifest_sha256: x\nworktree: /w\nbranch: b\nbaseline_commit: {base}\n\
+             max_iterations: 1\n"
+        ))
+        .unwrap();
+        let state = |output: &str, tolerated: &[&str]| RunState {
+            status: RunStatus::Verified,
+            output: Some(output.to_string()),
+            tolerated: tolerated.iter().map(|s| s.to_string()).collect(),
+            ..RunState::default()
+        };
+        assert!(!trusted(root, &meta, &state(&empty, &[])));
+        assert!(trusted(root, &meta, &state(&work, &[])));
+        assert!(!trusted(
+            root,
+            &meta,
+            &state(&work, &["ex.com/m/a [setup failed]"])
+        ));
+        let mut with_evidence = state(&empty, &[]);
+        with_evidence.evidence = Some(record::Evidence::default());
+        assert!(trusted(root, &meta, &with_evidence));
     }
 }

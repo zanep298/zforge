@@ -161,17 +161,19 @@ pub fn render(a: &Answer) -> String {
         } else {
             format!(" › {}", f.section)
         };
-        out.push_str(&format!(
-            "{} — {} rev {}{section}\n{}\nevidence: {}\n\n",
-            f.id,
-            f.file,
-            f.revision,
-            f.text,
+        let evidence = if f.evidence.is_empty() {
+            // A direction: the user's, not drawn from the code.
+            "set by the user; wins over the existing code".to_string()
+        } else {
             f.evidence
                 .iter()
                 .map(cite_label)
                 .collect::<Vec<_>>()
                 .join(", ")
+        };
+        out.push_str(&format!(
+            "{} — {} rev {}{section}\n{}\nevidence: {evidence}\n\n",
+            f.id, f.file, f.revision, f.text,
         ));
     }
     if a.items.is_empty() {

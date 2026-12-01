@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 pub const OUTCOME: &str = "01-outcome.md";
+pub const SOLUTION: &str = "03-solution.md";
 pub const BREAKDOWN: &str = "04-breakdown.md";
 pub const CHANGES_PREFIX: &str = "changes/";
 
@@ -53,6 +54,9 @@ pub const INTEGRATION: Heading = Heading::new("Integration verification", "Kiể
 pub const ACCEPTANCE: Heading =
     Heading::new("Acceptance and verification", "Acceptance và kiểm chứng");
 pub const BINDING_DECISIONS: Heading = Heading::new("Binding decisions", "Quyết định bắt buộc");
+/// 03-solution's structure of the code to come — files, responsibilities,
+/// public signatures, step order — which binds every task like a decision.
+pub const SKELETON: Heading = Heading::new("Skeleton", "Khung code");
 
 /// Sections a change request carries (workflow §8).
 pub const CHANGE_SECTIONS: [Heading; 5] = [
@@ -157,6 +161,33 @@ pub fn is_small(outcome: &str) -> bool {
         .is_some_and(|p| [PROFILE_SMALL, PROFILE_TINY, PROFILE_FIXUP].contains(&p.as_str()))
 }
 
+/// `tasks:` in 01-outcome's frontmatter that keeps the task files and the
+/// breakdown with the user.
+pub const TASKS_USER: &str = "user";
+
+/// Whether the runs own the intake's breakdown and task files — the
+/// default; `tasks: user` in 01-outcome's frontmatter keeps them with the
+/// user. The user settles 01-outcome, 02-behavior and 03-solution; the
+/// breakdown and each task are pinned by the handover as they are, never
+/// reviewed or accepted, and a run may adjust its task and add tasks
+/// (`run::added`) to reach the accepted stages.
+pub fn agent_owns_tasks(outcome: &str) -> bool {
+    let (Some(fm), _) = split_frontmatter(outcome) else {
+        return true;
+    };
+    serde_yaml::from_str::<serde_yaml::Value>(fm)
+        .ok()
+        .and_then(|v| v.get("tasks")?.as_str().map(|t| t.trim().to_lowercase()))
+        .as_deref()
+        != Some(TASKS_USER)
+}
+
+/// The files the runs own when [`agent_owns_tasks`]: the breakdown and the
+/// task files.
+pub fn run_owned(file: &str) -> bool {
+    file == BREAKDOWN || file.starts_with("tasks/")
+}
+
 /// Whether `01-outcome.md`'s text marks the intake tiny: one task.
 pub fn is_tiny(outcome: &str) -> bool {
     profile(outcome).as_deref() == Some(PROFILE_TINY)
@@ -216,10 +247,11 @@ pub fn task_refs(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// A citation of a knowledge item (`DOM-004`, `CONV-002`, `RULE-001`, …).
+/// A citation of a knowledge item (`DOM-004`, `CONV-002`, `RULE-001`,
+/// `DIR-001`, …).
 fn knowledge_ref() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(r"\b(?:DOM|CONV|RULE)-\d+\b", &R)
+    re(r"\b(?:DOM|CONV|RULE|DIR)-\d+\b", &R)
 }
 
 /// Text with HTML comments removed.
@@ -553,6 +585,20 @@ fn lint_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_agent_is_read_from_the_outcome_frontmatter() {
+        assert!(agent_owns_tasks("# F\n"));
+        assert!(agent_owns_tasks("---\ntasks: agent\n---\n# F\n"));
+        assert!(!agent_owns_tasks("---\ntasks: User\n---\n# F\n"));
+        assert!(run_owned("04-breakdown.md") && run_owned("tasks/TASK-001.md"));
+        assert!(!run_owned("03-solution.md"));
+        assert!(agent_owns_tasks(
+            "---\nprofile: small\ntasks: Agent\n---\n# F\n"
+        ));
+        assert!(!agent_owns_tasks("---\ntasks: user\n---\n# F\n"));
+        assert!(agent_owns_tasks("---\nprofile: small\n---\n# F\n"));
+    }
 
     const OUTCOME_OK: &str = "# F — Outcome\n\n## Yêu cầu\n\n- REQ-001: lọc theo trạng thái\n- **REQ-002**: giữ thứ tự\n\n## Câu hỏi còn mở\n\n- [x] đã xong\n- [ ] còn phân quyền?\n";
 

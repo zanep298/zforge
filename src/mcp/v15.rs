@@ -382,8 +382,7 @@ fn onboard_review(args: &Value) -> Result<String> {
 }
 
 /// Start a run of a handed-over task in the background — or, without a
-/// task, the whole handover. The budget the user set in the handover is the
-/// cap; a run cannot raise it.
+/// task, the whole handover.
 fn run_start(args: &Value) -> Result<String> {
     let root = root()?;
     let handover = str_arg(args, "handover")?;
@@ -392,7 +391,7 @@ fn run_start(args: &Value) -> Result<String> {
         return Ok(serde_json::to_string_pretty(&json!({
             "handover": qualified,
             "worker_pid": pid,
-            "next": format!("poll run_status with run={qualified}"),
+            "next": format!("run `zforge run wait {qualified} --timeout 86400` as a background shell command so you are told when it ends, then report each task's verdict and cost; run_status shows progress meanwhile"),
         }))?);
     };
     let run = execute::create(&root, &handover, &task, None)?;
@@ -403,7 +402,6 @@ fn run_start(args: &Value) -> Result<String> {
         "worker_pid": pid,
         "branch": meta.branch,
         "worktree": meta.worktree,
-        "budget_usd": meta.budget_usd,
         "max_iterations": meta.max_iterations,
         "next": format!("poll run_status with run={}", run.id),
     }))?)
@@ -482,7 +480,7 @@ pub fn definitions() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {
                 "intake_id": { "type": "string", "description": "e.g. FEATURE-001" },
                 "small": { "type": "boolean", "description": "Small profile: compact 02-behavior and 03-solution, for at most two tasks in one module with no new interface" },
-                "tiny": { "type": "boolean", "description": "Tiny profile: one task (TASK-001, created with the intake) in one module with no new interface; 02/03/04 are standard text pointing at it — its acceptance criteria are the behavior, its Constraints the binding decisions. Not with small" }
+                "tiny": { "type": "boolean", "description": "Tiny profile: one task (TASK-001, created with the intake) in one module with no new interface; 02/03/04 are standard text pointing at it — its acceptance criteria are the behavior, its Constraints the binding decisions. Not with small" },
             }, "required": ["intake_id"] }
         }),
         json!({

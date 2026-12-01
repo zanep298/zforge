@@ -13,7 +13,7 @@ Work is agreed before it is built. zforge keeps the agreement in an **intake**
 worktree, so the user's checkout is never touched.
 
 ```
-intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → pack → [USER: /accept all]
+intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → pack → [USER: /accept all — 01–03; 04 + tasks are the runs']
           → readiness → [USER hands over] → run (code → verify, per task)
           → integration check → [USER merges the integration branch] → knowledge index
 ```
@@ -26,9 +26,10 @@ intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → p
 | Show what is to be decided | `zforge intake pack <ID>` — brief, summaries, diffs, warnings | agent or user |
 | Accept or ask for changes | type `/accept all` once for the whole intake (accepted in dependency order), `/accept <file>…` or `/revise <file>: <note>` here — or `zforge intake accept <ID> --all` / `zforge intake accept\|revise <ID> <file>` in a terminal | **user** |
 | Check it can be handed over | `zforge readiness <ID>` | agent or user |
-| Hand over | type `/handover` here — or `zforge handover <ID>` in a terminal | **user** |
+| Hand over | automatic: the acceptance that leaves the intake ready hands it over and starts the run (`execution.after_accept`); or type `/handover` here — or `zforge handover <ID>` in a terminal (files still under review are accepted in the same decision) | **user** |
 | Build every task, then check integration | `zforge run <HANDOVER> [--async]` | agent or user |
 | Follow a run or a handover | `zforge run status\|log\|cancel <ID>` | agent or user |
+| Understand what was built | `zforge run walkthrough <HANDOVER>` — once the integration is verified: the change in execution order, by requirement and decision, with checked `path:line` | agent or user |
 | Record what is built | `zforge knowledge index` | agent or user |
 
 Accepting, asking for changes and handing over are the user's decisions.
@@ -97,7 +98,8 @@ Reference docs outside the project (`knowledge.extra` in
 A run's agent gets its task contract as the prompt: goal, scope, acceptance
 criteria, the test command. Follow the contract, not this file's workflow:
 write the failing test first, make the smallest change that passes it, keep
-to the scope, and never change a protected test to make it pass. If the
+to the scope, and never weaken a test to make it pass — update one only where
+the change makes its expectation obsolete. If the
 contract cannot be met, write the change request the prompt names and stop.
 
 ---
@@ -176,8 +178,10 @@ change it with `zforge models set <phase> <model>`.
 - **Tests first** — write the failing test before any production code
 - **Minimal patch** — only change what the task contract requires
 - **Fit the codebase** — the project's conventions and the nearest existing code decide structure, naming and error handling; general checklists only fill gaps
+- **Directions first** — a `DIR-nnn` item in the project's rules is where the user wants the code to go; it wins over conventions, rules and the existing code
+- **Reuse first** — before adding a function, type, table or endpoint, find the code that already does nearly the same and call or extend it; what differs between cases is data, not a second copy
 - **Generated code** — regenerate with the project's command; never hand-edit `DO NOT EDIT` files
 - **No scope creep** — work outside the contract's scope needs an amendment first
-- **Never weaken a test** — protected tests stay as they were; add new ones instead
+- **Never weaken a test** — no test or assertion removed; update an existing one only where the change makes its expectation obsolete
 - **No silent errors** — propagate errors explicitly; never swallow them
 - **Preserve public interfaces** — do not change signatures or error types unless the contract says so

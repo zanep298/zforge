@@ -10,14 +10,22 @@
 //! amendment. A check whose failure output names the environment (Docker,
 //! testcontainers, a refused connection — [`INFRA_PATTERNS`] plus
 //! `execution.infra_patterns`) is run once more; failing again, the run
-//! fails with an [`INFRA`] reason, which the feature loop retries.
+//! fails with an [`INFRA`] reason, which the feature loop retries — unless
+//! a test failed (`--- FAIL:`): then the code was judged, whatever else the
+//! output says (V153-002). The project's test command is judged like a task
+//! run's (`scope::judge`): tests failing the same way on the baseline and
+//! the pinned known failures are excused; a package whose tests never ran
+//! only by the pinned list, and then it is recorded as not checked.
 //!
 //! It is an ordinary run record (`kind: integration`), so it has the same
 //! events, states, cancel and retry as a task run. Passing seals the tested
 //! tree as the run's output, like a task run.
 
 use super::contract::{self, Handover};
-use super::record::{self, Checks, Run, RunEvent, RunKind, RunMeta, RunState, Source, Start};
+use super::record::{
+    self, Checks, Evidence, ReviewEvidence, Run, RunEvent, RunKind, RunMeta, RunState, Source,
+    Start,
+};
 use super::{output, start, worktree};
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
@@ -86,7 +94,7 @@ pub fn create(project_root: &Path, handover_id: &str, retry_of: Option<&str>) ->
         worktree: worktree::path_for(project_root, id),
         branch: branch_name(&h.intake, id),
         baseline_commit: h.manifest.baseline.commit.clone(),
-        budget_usd: 0.0,
+        budget_usd: None,
         max_iterations: 1,
         retry_of: retry_of.map(str::to_string),
         start: Some(Start {
@@ -145,9 +153,17 @@ pub fn execute(project_root: &Path, run: &Run) -> Result<RunState> {
         }
     };
     run.append(&RunEvent::VerifyStarted { at: Utc::now() })?;
-    match check(run, &meta, &checks, &infra_patterns(project_root))? {
+    let mut excused = Excused::default();
+    match check(
+        project_root,
+        run,
+        &meta,
+        &checks,
+        &infra_patterns(project_root),
+        &mut excused,
+    )? {
         Some(end) => run.append(&end),
-        None => seal(run, &meta),
+        None => seal(run, &meta, &checks, excused),
     }
 }
 
@@ -172,7 +188,14 @@ fn prepare(project_root: &Path, meta: &RunMeta) -> Result<Checks> {
 /// that ends the run. A command failing with output that names the
 /// environment ([`infra_match`]) is run once more after [`INFRA_RETRY_DELAY`];
 /// failing again, the run fails with an [`INFRA`] reason.
-fn check(run: &Run, meta: &RunMeta, checks: &Checks, extra: &[String]) -> Result<Option<RunEvent>> {
+fn check(
+    project_root: &Path,
+    run: &Run,
+    meta: &RunMeta,
+    checks: &Checks,
+    extra: &[String],
+    excused: &mut Excused,
+) -> Result<Option<RunEvent>> {
     let mut log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -202,8 +225,49 @@ fn check(run: &Run, meta: &RunMeta, checks: &Checks, extra: &[String]) -> Result
                 }
                 break;
             }
-            // A timeout is the check's own verdict, whatever it printed.
-            let infra = (!verdict.starts_with("timed out"))
+            // The project's test command failing only on what the baseline
+            // or the pinned list excuses is not this handover's.
+            let judged = (!verdict.starts_with("timed out"))
+                .then(|| judge_test_command(project_root, run, meta, cmd, &text))
+                .flatten();
+            if let Some(j) = &judged {
+                if j.passes {
+                    if !j.baseline_tolerated.is_empty() {
+                        writeln!(
+                            log,
+                            "(failing the same way on the baseline {}: {}; not counted)\n",
+                            short(&meta.baseline_commit),
+                            j.baseline_tolerated.join(", ")
+                        )?;
+                    }
+                    if !j.known.is_empty() {
+                        writeln!(
+                            log,
+                            "(known failures: {}; not counted)\n",
+                            j.known.join(", ")
+                        )?;
+                    }
+                    if !j.not_checked.is_empty() {
+                        writeln!(
+                            log,
+                            "(not checked — tests never ran, on the known-failure list: {})\n",
+                            j.not_checked.join(", ")
+                        )?;
+                    }
+                    eprintln!(
+                        "{}: integration — `{cmd}` fails only on what is excused; not counted",
+                        run.id
+                    );
+                    excused.add(j);
+                    break;
+                }
+                if let Some(note) = &j.note {
+                    writeln!(log, "{note}\n")?;
+                }
+            }
+            // A timeout is the check's own verdict, whatever it printed; a
+            // failing test is the code's, whatever the environment printed.
+            let infra = (!verdict.starts_with("timed out") && !names_a_failing_test(&text))
                 .then(|| infra_match(&text, extra))
                 .flatten();
             match (infra, &retried) {
@@ -233,12 +297,17 @@ fn check(run: &Run, meta: &RunMeta, checks: &Checks, extra: &[String]) -> Result
                             tail(&text, REASON_TAIL_LINES)
                         ),
                         _ => format!(
-                            "integration check `{cmd}` failed ({verdict}{}):\n{}",
+                            "integration check `{cmd}` failed ({verdict}{}){}:\n{}",
                             if retried.is_some() {
                                 ", on a retry after an infrastructure failure"
                             } else {
                                 ""
                             },
+                            judged
+                                .as_ref()
+                                .and_then(|j| j.note.as_deref())
+                                .map(|n| format!(" {n}"))
+                                .unwrap_or_default(),
                             tail(&text, REASON_TAIL_LINES)
                         ),
                     };
@@ -251,6 +320,118 @@ fn check(run: &Run, meta: &RunMeta, checks: &Checks, extra: &[String]) -> Result
         }
     }
     Ok(None)
+}
+
+/// What the project's test command's failures were excused by, across
+/// the integration's checks.
+#[derive(Debug, Default)]
+struct Excused {
+    known: Vec<String>,
+    baseline_tolerated: Vec<String>,
+    not_checked: Vec<String>,
+}
+
+impl Excused {
+    fn add(&mut self, j: &Judged) {
+        self.known.extend(j.known.iter().cloned());
+        self.baseline_tolerated
+            .extend(j.baseline_tolerated.iter().cloned());
+        self.not_checked.extend(j.not_checked.iter().cloned());
+    }
+}
+
+/// One check of the project's test command, judged.
+#[derive(Debug)]
+struct Judged {
+    passes: bool,
+    /// Pinned known failures excused.
+    known: Vec<String>,
+    baseline_tolerated: Vec<String>,
+    not_checked: Vec<String>,
+    note: Option<String>,
+}
+
+/// When `cmd` is the project's test command and its `output` names what
+/// failed: how those failures are judged against the handover's baseline
+/// commit and pinned known-failure list (`scope::judge`, as for a task run
+/// that ran the whole command). A check that runs the same test program
+/// with other arguments ([`runs_the_test_program`]) is judged against the
+/// pinned list only — its tasks were, and the baseline is compared only
+/// for the command the project names. `None` otherwise — a failure with
+/// no names is never excused.
+fn judge_test_command(
+    project_root: &Path,
+    run: &Run,
+    meta: &RunMeta,
+    cmd: &str,
+    output: &str,
+) -> Option<Judged> {
+    let mut config = super::execute::load_config(project_root).ok()?;
+    if cmd.trim() != config.project.test_command.trim() {
+        if !runs_the_test_program(cmd, &config.project.test_command) {
+            return None;
+        }
+        config.execution.baseline_compare = false;
+    }
+    let mut parsed = crate::runner::parse_test_output(output, &config.project.language);
+    if parsed.failed_names.is_empty() {
+        return None;
+    }
+    parsed.passed = false;
+    let pinned =
+        contract::load_handover(project_root, &format!("{}/{}", meta.intake, meta.handover))
+            .map(|h| h.manifest.known_failures)
+            .unwrap_or_default();
+    let verify = super::scope::Verify {
+        command: cmd.to_string(),
+        packages: Vec::new(),
+    };
+    let j = super::scope::judge(
+        project_root,
+        &run.id,
+        &meta.baseline_commit,
+        &config,
+        &pinned,
+        &verify,
+        &parsed,
+    );
+    let t = super::known_failures::evaluate(&j.known, false, &parsed.failed_names);
+    let mut known = t.tolerated;
+    known.retain(|k| !j.not_checked.contains(k) && !j.baseline_tolerated.contains(k));
+    Some(Judged {
+        passes: t.passes,
+        known,
+        baseline_tolerated: j.baseline_tolerated,
+        not_checked: j.not_checked,
+        note: j.note,
+    })
+}
+
+/// `check` is one call of the program `test_command` runs — the words of
+/// the test command before its first flag or path (`go test`, `cargo
+/// test`) — with its own arguments, and nothing else on the line: a
+/// second command could fail without naming a test.
+fn runs_the_test_program(check: &str, test_command: &str) -> bool {
+    let program: Vec<&str> = test_command
+        .split_whitespace()
+        .take_while(|w| !w.starts_with(['-', '.', '/']))
+        .collect();
+    if program.is_empty() || check.contains([';', '&', '|', '`', '$', '\n']) {
+        return false;
+    }
+    let words: Vec<&str> = check.split_whitespace().collect();
+    words.len() > program.len() && words[..program.len()] == program[..]
+}
+
+/// The output names a failing Go test: its assertion was judged.
+fn names_a_failing_test(output: &str) -> bool {
+    output
+        .lines()
+        .any(|l| l.trim_start().starts_with("--- FAIL: "))
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(12)]
 }
 
 /// Run one command in the worktree: its output and its verdict (empty when
@@ -293,7 +474,7 @@ pub(crate) fn infra_match(output: &str, extra: &[String]) -> Option<String> {
 }
 
 /// Every command passed: seal the tested tree as the run's output.
-fn seal(run: &Run, meta: &RunMeta) -> Result<RunState> {
+fn seal(run: &Run, meta: &RunMeta, checks: &Checks, excused: Excused) -> Result<RunState> {
     let Some(candidate) = fingerprint(&meta.worktree) else {
         return run.append(&RunEvent::Failed {
             at: Utc::now(),
@@ -307,10 +488,25 @@ fn seal(run: &Run, meta: &RunMeta) -> Result<RunState> {
             at: Utc::now(),
             candidate,
             commit: Some(commit),
-            // An integration run has no agent and no test names to compare
-            // against a known-failure list; it simply passes or does not.
-            tolerated: Vec::new(),
+            tolerated: excused
+                .known
+                .iter()
+                .chain(&excused.baseline_tolerated)
+                .cloned()
+                .collect(),
             known_passing: Vec::new(),
+            tests_changed: Vec::new(),
+            evidence: Some(Evidence {
+                commands: checks.commands.clone(),
+                packages: Vec::new(),
+                baseline_tolerated: excused.baseline_tolerated,
+                not_checked: excused.not_checked,
+                changed_files: None,
+                review: ReviewEvidence::Skipped {
+                    why: "an integration run calls no agent".into(),
+                },
+                decisions: Vec::new(),
+            }),
         }),
         Err(e) => run.append(&RunEvent::Failed {
             at: Utc::now(),
@@ -325,7 +521,7 @@ fn fingerprint(dir: &Path) -> Option<String> {
 
 /// A caught SIGINT/SIGTERM/SIGHUP ends the run `cancelled`.
 fn interrupted() -> Option<RunEvent> {
-    crate::process::take_interrupt().map(|sig| RunEvent::Cancelled {
+    crate::process::interrupt_pending().map(|sig| RunEvent::Cancelled {
         at: Utc::now(),
         reason: format!("interrupted by signal {sig}"),
     })
@@ -339,6 +535,30 @@ fn tail(text: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_runs_the_test_program_only_alone_on_its_line() {
+        let test = "go test ./...";
+        assert!(runs_the_test_program(
+            "go test ./internal/... -count=1",
+            test
+        ));
+        assert!(runs_the_test_program(
+            "cargo test -p api",
+            "cargo test --locked"
+        ));
+        for other in [
+            "go build ./...",
+            "go test",
+            "go test ./a/... && make lint",
+            "go test ./a/... | tee log",
+            "X=1 go test ./a/...",
+            "go vet ./...; go test ./a/...",
+        ] {
+            assert!(!runs_the_test_program(other, test), "{other}");
+        }
+        assert!(!runs_the_test_program("./run.sh a", "./run.sh"));
+    }
 
     #[test]
     fn infrastructure_output_is_recognised_ignoring_case() {
@@ -357,6 +577,14 @@ mod tests {
             Some("i/o timeout")
         );
         assert_eq!(infra_match("--- FAIL: TestAdd (0.00s)", &[]), None);
+        // E-005: an assertion failure next to a refused connection is the
+        // code's, not the environment's.
+        let both = "--- FAIL: TestRepo (0.01s)\n    repo_test.go:9: want 1, got 0\n\
+                    dial tcp 127.0.0.1:5432: connection refused\nFAIL\n";
+        assert!(names_a_failing_test(both));
+        assert!(!names_a_failing_test(
+            "dial tcp: connection refused\nFAIL\tex.com/p [setup failed]\n"
+        ));
         assert_eq!(infra_match("", &[]), None);
     }
 

@@ -49,7 +49,8 @@ For each case or acceptance criterion being implemented:
   — do not write the tests for every criterion before implementing any
 - Run the tests with the project's test command (`project.test_command`; the prompt
   names it) — that is what verification runs, not a command of your own
-- Existing tests are part of what was agreed: add tests, do not rewrite old ones to fit
+- Existing tests are part of what was agreed: add tests; update an old one only where
+  the change makes its expectation obsolete, never to make a wrong result pass
 
 ## Do Not Do
 

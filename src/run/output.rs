@@ -7,6 +7,9 @@
 //! accepted only if the worktree is then clean and its fingerprint is still
 //! the candidate the tests ran on. That commit is the run's output; anything
 //! committed to the branch afterwards is not.
+//!
+//! A pass that changed nothing since the task started is not an output of
+//! the task (V153-001): [`changed`] says what it changed.
 
 use super::git;
 use anyhow::{bail, Result};
@@ -30,6 +33,30 @@ pub fn seal(work_dir: &Path, message: &str, candidate: &str) -> Result<String> {
             short(&commit)
         ),
     }
+}
+
+/// Directories zforge keeps in a worktree that are not the task's work —
+/// what the fingerprint leaves out too.
+const OWN_DIRS: &[&str] = &[".zforge/", ".codegraph/"];
+
+/// Files `work_dir` changed since `start`, committed or not, untracked
+/// non-ignored ones included, leaving out zforge's own. An empty commit
+/// changes none.
+pub fn changed(work_dir: &Path, start: &str) -> Result<Vec<String>> {
+    let mut files: std::collections::BTreeSet<String> =
+        git::ok(work_dir, &["diff", "--name-only", "--relative", start])?
+            .lines()
+            .map(String::from)
+            .collect();
+    files.extend(
+        git::ok(work_dir, &["ls-files", "--others", "--exclude-standard"])?
+            .lines()
+            .map(String::from),
+    );
+    Ok(files
+        .into_iter()
+        .filter(|f| !f.is_empty() && !OWN_DIRS.iter().any(|d| f.starts_with(d)))
+        .collect())
 }
 
 fn short(hash: &str) -> &str {
@@ -102,6 +129,30 @@ mod tests {
             r.git(&["log", "-1", "--format=%an %s"]),
             "zforge zforge: output of RUN-001 (A)"
         );
+    }
+
+    /// V153-001: an empty commit, or files of zforge's own, change nothing.
+    #[test]
+    fn changed_names_the_work_since_start_only() {
+        let r = Repo::new();
+        let start = r.git(&["rev-parse", "HEAD"]);
+        r.git(&[
+            "-c",
+            "user.email=a@a",
+            "-c",
+            "user.name=agent",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "nothing",
+        ]);
+        std::fs::create_dir_all(r.root.join(".codegraph")).unwrap();
+        r.write(".codegraph/index", "x");
+        assert!(changed(&r.root, &start).unwrap().is_empty());
+        r.write("a.txt", "two\n");
+        r.write("new.txt", "fresh");
+        assert_eq!(changed(&r.root, &start).unwrap(), ["a.txt", "new.txt"]);
     }
 
     /// AC-02: an agent that committed everything leaves nothing to seal;

@@ -25,13 +25,10 @@ use std::path::Path;
 pub(crate) const EXECUTION_BLOCK: &str = "execution:
   # Code → verify attempts per run.
   max_iterations: 3
-  # What each task may spend, in USD, across all its runs in a handover.
-  # `zforge readiness` refuses a handover until this is set.
-  # budget_usd: 5.0
   # Have an agent review passing work against its contract before it counts.
   # review: true
-  # Safety net for a hung agent call, in seconds; the budget should stop a
-  # working one first.
+  # Safety net for a hung agent call, in seconds. Cost is not limited:
+  # each call's cost is recorded and shown by `zforge run status`.
   # agent_timeout_secs: 3600
   # Limit on one run of the test command while verifying, in seconds.
   # test_timeout_secs: 300
@@ -41,6 +38,20 @@ pub(crate) const EXECUTION_BLOCK: &str = "execution:
   # Output that marks a failing integration check as the environment's fault
   # (retried once; built in: Docker, testcontainers, connection refused, …).
   # infra_patterns: [\"database system is starting up\"]
+  # Once your acceptance leaves an intake ready: hand it over and start the
+  # run (run, the default), only hand it over (handover), or nothing (none).
+  # after_accept: handover
+  # Run when a handover's loop ends, with ZFORGE_HANDOVER, ZFORGE_RESULT
+  # (verified, stopped, interrupted, error) and ZFORGE_SUMMARY set.
+  # A failing verification is compared with the same tests before the
+  # change; a test failing there the same way is not counted. A package that
+  # does not build or set up always is. Off: only the known list.
+  # baseline_compare: false
+  # How many ready tasks of a handover run at once, each in its worktree.
+  # parallel: 3
+  # How many tasks the runs may add to one handover (work no task covers).
+  # max_added_tasks: 10
+  # notify_command: osascript -e \"display notification \\\"$ZFORGE_SUMMARY\\\" with title \\\"zforge\\\"\"
 ";
 
 /// The zforge that writes the config, recorded as `zforge.version` by every
@@ -54,10 +65,17 @@ const CONFIG_TEMPLATE: &str = r#"zforge:
 project:
   name: ""
   language: "{{language}}"
+  # What every task's verification runs: keep it to unit tests (mocks, no
+  # database or Docker) — several tasks verify side by side.
   test_command: "{{test_command}}"
-  # What an integration run checks when a handover's breakdown has no
-  # "Integration verification" code block (default: test_command).
+  # Tests that need a database or Docker run once, after every task is
+  # verified: here, or as the breakdown's "Integration verification" code
+  # block, which wins (default: test_command).
   # integration_command: "ENABLE_INTEGRATION_TEST=true go test ./test/..."
+  # A task run verifies only what its change reaches (Go: the changed
+  # packages and their importers, in place of `./...`); `full` runs the
+  # whole test command.
+  # test_scope: full
 runner:
   default: "{{default_runner}}"
 paths:

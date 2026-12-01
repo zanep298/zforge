@@ -20,16 +20,41 @@ user accepted. You decide whether it meets the contract; you do not fix it.
     without the change and that the test command actually runs (not one
     skipped by an env var, build tag or skip marker);
   - nothing outside the contract's Output and Constraints changed, and the
-    Binding decisions are kept;
-  - no test was weakened, skipped or deleted outside `tests_may_change`;
+    Binding decisions are kept; the solution's Skeleton, when it has one,
+    is followed — logic in the file it names, public signatures as
+    written, steps in its order;
+  - no test was weakened, skipped or deleted; an existing test changed only
+    where the change makes its expectation obsolete;
   - no placeholder, dead code or debug output in production paths;
   - generated files were regenerated with the project's command, not edited
     by hand;
   - structure, file layout, naming and error/response handling follow the
     project's conventions and the nearest existing code in the module
-    changed — a departure is a `VERDICT: CHANGES` finding.
-- Each finding is a line starting with `- `, naming the file and what must
-  change. Ask for changes only for what breaks the contract or a point above.
+    changed — a departure is a `VERDICT: CHANGES` finding;
+  - a direction (`DIR-nnn` in the project's rules) wins over the
+    conventions, the rules and the nearest existing code: new or changed
+    code that goes against one is a finding naming it; code that follows
+    one is never a finding for differing from the code around it;
+  - nothing new repeats what was there: for each function, type, table or
+    endpoint the change adds, look for code that already does nearly the same
+    — in the module, its sibling modules and the shared packages. A near
+    copy, or an interface with one implementation and no outside boundary
+    behind it, is a finding only when you name the existing code
+    (`path:line`) and whether to call it or extend it. Existing code changed
+    so the task could reuse it is inside the task.
+- Never ask for an existing test or case to be deleted or renamed: a run
+  refuses a pass in which a protected test is gone, so the coder cannot meet
+  that finding. Code an existing test still exercises is not dead code.
+- Say what you found right in plain sentences. Under a line `MUST CHANGE:`,
+  each finding is a line starting with `- `, naming the file and what must
+  change — only what must change, since a run feeds every such line back to
+  the coder as a failure. Ask for changes only for what breaks the contract
+  or a point above.
+- For each binding decision of the accepted solution, write under a line
+  `DECISIONS:` one line `- D-n: kept — path:line`, `- D-n: not touched` or
+  `- D-n: violated — what breaks it`. A violated decision is always
+  `VERDICT: CHANGES`; a run does not count an approval that leaves out a
+  decision the task cites.
 - End with exactly one line: `VERDICT: APPROVE` or `VERDICT: CHANGES`.
 
 ## Inside a zforge run

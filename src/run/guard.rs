@@ -2,17 +2,19 @@
 //! drop a requirement must not have its output confirmed").
 //!
 //! A run verifies with the tests in its own worktree, which the agent can
-//! edit. So a passing verification is only accepted if no protected test
-//! file differs from where the run started: modified, deleted or renamed
-//! away. Adding tests is always fine. Protected are the files matching
-//! `execution.protected_tests` (default [`DEFAULT_PROTECTED`]) and any file
-//! the test command names (`sh test.sh` protects `test.sh`). A contract the
-//! user accepted may allow specific changes with `tests_may_change` in the
-//! task's frontmatter; nothing else can.
+//! edit. Protected are the files matching `execution.protected_tests`
+//! (default [`DEFAULT_PROTECTED`]) and any file the test command names
+//! (`sh test.sh` protects `test.sh`); a task's `tests_may_change` exempts
+//! paths. A protected test may change to follow the task's change — a
+//! pinned query, a constructor's arguments, a fixture — but not lose a
+//! test: a file deleted or renamed away, a test or case name gone from it,
+//! or any change to a file the test command names ([`Guard::weakened`])
+//! fails the pass, and a file left with fewer assertions goes to the
+//! reviewer, who must find nothing weakened (`run::execute`). Adding tests
+//! is always fine.
 //!
 //! [`Guard::brief`] tells the agent all of this before its first attempt,
-//! naming the existing protected tests next to the code the task names: a
-//! test edited by mistake costs a whole attempt.
+//! naming the existing protected tests next to the code the task names.
 //!
 //! This is a guard against the plain case, not a proof: a test weakened
 //! inside a file that also holds code (a Rust unit test module, say) or a
@@ -101,12 +103,111 @@ impl Guard {
     }
 }
 
+/// What [`Guard::weakened`] finds in the protected tests a pass changed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Weakened {
+    /// Tests lost: a file deleted or renamed away, or names gone from it.
+    /// Any of these fails the pass.
+    pub removed: Vec<String>,
+    /// Files with fewer assertions than before: the reviewer looks closer.
+    pub fewer_assertions: Vec<String>,
+}
+
+/// Test and case names in a test file, in the forms the languages zforge
+/// knows write them: Go `func TestX(` and `t.Run("…"` / table `name: "…"`,
+/// Rust `#[test] fn x`, Python `def test_x`, JS/TS/Dart `it|test|describe|
+/// testWidgets("…"`.
+fn test_names(text: &str) -> std::collections::BTreeSet<String> {
+    static PATTERNS: std::sync::OnceLock<Vec<Regex>> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        [
+            r"func\s+((?:Test|Benchmark|Fuzz|Example)\w*)\s*\(",
+            r#"\.Run\(\s*"([^"]+)""#,
+            r#"\bname:\s*"([^"]+)""#,
+            r"#\[(?:\w+::)?test[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)",
+            r"def\s+(test_\w+)",
+            r#"\b(?:it|test|describe|testWidgets)\(\s*['"`]([^'"`]+)"#,
+        ]
+        .iter()
+        .map(|p| Regex::new(p).expect("valid test-name pattern"))
+        .collect()
+    });
+    patterns
+        .iter()
+        .flat_map(|r| r.captures_iter(text).map(|c| c[1].to_string()))
+        .collect()
+}
+
+/// Assertion-like calls in a test file, counted roughly.
+fn assertions(text: &str) -> usize {
+    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    PATTERN
+        .get_or_init(|| {
+            Regex::new(
+                r"\b(?:assert\w*!?|require\.\w+|expect\w*|Expect\w*|t\.(?:Error|Fatal)\w*)\s*\(",
+            )
+            .expect("valid assertion pattern")
+        })
+        .find_iter(text)
+        .count()
+}
+
 impl Guard {
-    /// The prompt section telling the code agent, before it starts, which
-    /// tests it may not change: the rule, the task's exemptions, and the
-    /// protected files among `tracked` (the worktree's, at the start) near
-    /// the code `task_text` names — at most [`BRIEF_FILES`]. Empty when
-    /// nothing is protected.
+    /// For protected `changed` files (from [`Guard::changed`]): which lost a
+    /// test since `base` — deleted, renamed away, or with test or case
+    /// names gone — and which only have fewer assertions.
+    pub fn weakened(&self, work_dir: &Path, base: &str, changed: &[String]) -> Result<Weakened> {
+        let out = git::ok(work_dir, &["diff", "--name-status", "-M", base])?;
+        let mut w = Weakened::default();
+        for line in out.lines() {
+            let mut cols = line.split('\t');
+            let (Some(status), Some(path)) = (cols.next(), cols.next()) else {
+                continue;
+            };
+            if !changed.iter().any(|c| c == path) {
+                continue;
+            }
+            // The test command's own files are the harness, not a test
+            // whose expectation can follow the change.
+            if self.command_files.iter().any(|c| c == path) {
+                w.removed
+                    .push(format!("{path}: run by the test command, never changed"));
+                continue;
+            }
+            match status.chars().next() {
+                Some('D') => w.removed.push(format!("{path}: deleted")),
+                Some('R') => w
+                    .removed
+                    .push(format!("{path}: renamed to {}", cols.next().unwrap_or("?"))),
+                _ => {
+                    let before = git::ok(work_dir, &["show", &format!("{base}:{path}")])?;
+                    let after = std::fs::read_to_string(work_dir.join(path)).unwrap_or_default();
+                    let now = test_names(&after);
+                    let gone: Vec<String> = test_names(&before)
+                        .into_iter()
+                        .filter(|n| !now.contains(n))
+                        .collect();
+                    if !gone.is_empty() {
+                        w.removed
+                            .push(format!("{path}: removed {}", gone.join(", ")));
+                    } else if assertions(&after) < assertions(&before) {
+                        w.fewer_assertions.push(format!(
+                            "{path}: {} assertion(s), {} before",
+                            assertions(&after),
+                            assertions(&before)
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(w)
+    }
+
+    /// The prompt section telling the code agent, before it starts, what
+    /// it may do to existing tests: the rule, the task's exemptions, and
+    /// the protected files among `tracked` (the worktree's, at the start)
+    /// near the code `task_text` names — at most [`BRIEF_FILES`]. Empty
+    /// when nothing is protected.
     pub fn brief(&self, tracked: &[String], task_text: &str) -> String {
         if self.protected.is_empty() {
             return String::new();
@@ -118,11 +219,15 @@ impl Guard {
                 .join(", ")
         };
         let mut out = String::from(
-            "## Tests you must not change\n\nWhen the suite passes, an existing protected test \
-             file that was modified, deleted or renamed makes the attempt a failure, and the \
-             attempt is lost. Adding new test files is fine. If an existing protected test has \
-             to change for this task, do not edit it: write a change request (see \"When the \
-             contract itself must change\") instead.\n\n",
+            "## Tests you may update\n\nAn existing protected test may change where your \
+             change makes its expectation obsolete (a pinned query, a constructor's arguments, \
+             a fixture, an expected error the accepted stages now define) — no change request \
+             is needed for that. Never delete or rename a protected test file, remove a test or \
+             case, or weaken, skip or loosen an assertion: a test or case name gone fails the \
+             attempt, and a reviewer reads every protected test left with fewer assertions \
+             against the accepted stages. A file the test command runs directly may not \
+             change at all. Adding new test files is fine. Say in your summary, under `Tests \
+             updated`, which tests changed and why.\n\n",
         );
         if !self.patterns.is_empty() {
             out.push_str(&format!(
@@ -137,7 +242,7 @@ impl Guard {
                 "; and "
             });
             out.push_str(&format!(
-                "{} (named by the test command)",
+                "{} (named by the test command: never changed)",
                 code(&self.command_files)
             ));
         }
@@ -290,6 +395,27 @@ fn glob(pattern: &str) -> Regex {
 mod tests {
     use super::*;
 
+    #[test]
+    fn test_names_cover_the_common_forms() {
+        let go = "func TestList(t *testing.T) {\n\tt.Run(\"filters any\", func(t *testing.T) {})\n\
+                  \tcases := []struct{ name string }{{name: \"empty\"}}\n}\n";
+        let names = test_names(go);
+        for n in ["TestList", "filters any", "empty"] {
+            assert!(names.contains(n), "{n}: {names:?}");
+        }
+        let rust = "#[test]\nfn adds() {}\n#[tokio::test]\n#[ignore]\nasync fn waits() {}\n";
+        assert_eq!(
+            test_names(rust).into_iter().collect::<Vec<_>>(),
+            ["adds", "waits"]
+        );
+        assert!(test_names("def test_sum():\n").contains("test_sum"));
+        assert!(test_names("it('sums', () => {})").contains("sums"));
+        assert_eq!(
+            assertions("assert_eq!(a, b); require.NoError(t, err); expect(x)"),
+            3
+        );
+    }
+
     fn defaults(test_command: &str, allowed: &[&str], dir: &Path) -> Guard {
         let allowed: Vec<String> = allowed.iter().map(|s| s.to_string()).collect();
         Guard::new(None, test_command, &allowed, dir)
@@ -396,12 +522,12 @@ mod tests {
         std::fs::write(dir.path().join("test.sh"), "").unwrap();
         let g = defaults("sh test.sh", &["tests/test_views.py"], dir.path());
         let b = g.brief(&tracked(), TASK);
-        assert!(b.starts_with("## Tests you must not change\n"), "{b}");
+        assert!(b.starts_with("## Tests you may update\n"), "{b}");
         assert!(b.contains("Adding new test files is fine"), "{b}");
-        assert!(b.contains("write a change request"), "{b}");
+        assert!(b.contains("no change request is needed"), "{b}");
         assert!(b.contains("files matching `tests/**`, `test/**`"), "{b}");
         assert!(
-            b.contains("; and `test.sh` (named by the test command)."),
+            b.contains("; and `test.sh` (named by the test command: never changed)."),
             "{b}"
         );
         assert!(

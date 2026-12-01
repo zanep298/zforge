@@ -4,6 +4,7 @@ use std::env;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::cli::fork::Fork;
 use crate::cli::mcp_register::Agent;
 
 const FALLBACK_CODING_STYLE: &str = "# Coding Style\n\n\
@@ -67,9 +68,15 @@ pub struct InitOptions {
     /// List what init writes in the repository's `info/exclude`
     /// (`git_exclude`). A block from an earlier init is refreshed anyway.
     pub git_exclude: bool,
+    /// Set up this fork (`--agent <name> --fork <base>`) instead of
+    /// `agent`: the base client's files at the fork's own paths.
+    pub fork: Option<Fork>,
 }
 
 pub fn run(opts: InitOptions) -> Result<()> {
+    if opts.fork.is_some() {
+        return run_for(&[], opts);
+    }
     let targets: Vec<&'static str> = match opts.agent {
         Agent::All => vec!["claude", "codex", "opencode"],
         Agent::Claude => vec!["claude"],
@@ -92,12 +99,33 @@ pub fn run_for(targets: &[&'static str], opts: InitOptions) -> Result<()> {
 
     // Resolve before writing anything, so a bad --default-runner fails
     // cleanly instead of leaving a half-scaffolded project.
-    let runner = resolve_default_runner(&targets, opts.default_runner.as_deref(), on_path)?;
+    let fork = opts.fork.clone();
+    let runner = match &fork {
+        // A fork runs no task: keep the project's runner as it is.
+        Some(_) if targets.is_empty() => {
+            if let Some(name) = &opts.default_runner {
+                anyhow::bail!(
+                    "--default-runner {name} does not go with --fork: a fork is set up for \
+                     intake work, and runs keep the project's runner"
+                );
+            }
+            let kept = crate::config::load_from(&cwd.join(".zforge/config.yaml"))
+                .map(|c| c.default_runner().to_string())
+                .unwrap_or_else(|_| "claude".to_string());
+            runner::RunnerChoice::Kept(kept)
+        }
+        _ => resolve_default_runner(&targets, opts.default_runner.as_deref(), on_path)?,
+    };
 
     let mode_label = if local { " (local mode)" } else { "" };
+    let mut names: Vec<String> = targets.iter().map(|t| t.to_string()).collect();
+    names.extend(
+        fork.iter()
+            .map(|f| format!("{} (fork of {})", f.name, f.base)),
+    );
     println!(
         "Scaffolding zforge for: {}{}",
-        targets.join(", ").cyan(),
+        names.join(", ").cyan(),
         mode_label.dimmed()
     );
 
@@ -275,6 +303,18 @@ pub fn run_for(targets: &[&'static str], opts: InitOptions) -> Result<()> {
         )?;
     }
 
+    if let Some(fork) = &fork {
+        scaffold_fork(
+            fork,
+            &cwd,
+            &zforge_dir,
+            &vars_with_lang,
+            force,
+            global_store.as_deref(),
+            &mut stats,
+        )?;
+    }
+
     setup_rtk(&targets, tool_opts);
     setup_codegraph(&cwd, &targets, tool_opts);
     report_git_exclude(&cwd, opts.git_exclude);
@@ -300,8 +340,16 @@ pub fn run_for(targets: &[&'static str], opts: InitOptions) -> Result<()> {
         println!("  2. Verify CLAUDE.md — project details correct");
         println!("     Register Claude Code MCP: zforge mcp register --agent claude");
     }
-    if want("codex") || want("opencode") {
+    if want("codex") || want("opencode") || fork.is_some() {
         println!("  2. Verify AGENTS.md — project details correct");
+    }
+    if let Some(f) = &fork {
+        println!(
+            "     {} is set up for intake work through zforge's commands; runs call `{}`, \
+             and accepting, revising and handing over are typed in a terminal",
+            f.name,
+            runner.name()
+        );
     }
     println!("  3. Start an intake: zforge intake new <ID>   (then: zforge status)");
     if !local {
@@ -594,6 +642,94 @@ fn scaffold_codex(
     Ok(())
 }
 
+/// `AGENTS.md` for a client without zforge's MCP tools: the "MCP Tools"
+/// section gives way to the same work as shell commands.
+fn cli_instructions(agents_md: &str) -> String {
+    const SECTION: &str = include_str!("../../templates/agents-cli-section.md");
+    let (Some(from), Some(to)) = (
+        agents_md.find("## MCP Tools\n"),
+        agents_md.find("---\n\n## Permissions\n"),
+    ) else {
+        return agents_md.to_string();
+    };
+    if to < from {
+        return agents_md.to_string();
+    }
+    format!("{}{SECTION}{}", &agents_md[..from], &agents_md[to..])
+}
+
+/// A fork of OpenCode: `AGENTS.md` and `.<name>/agents/`, at the fork's
+/// own paths, remembered in the registry so later commands know the name.
+/// No MCP server is registered: a fork may leave MCP to its administrator
+/// (it then ignores, and warns about, an `mcp` section the user's config
+/// carries), so `AGENTS.md` names shell commands instead, and `zforge mcp
+/// register --agent <name>` stays the user's own step.
+fn scaffold_fork(
+    fork: &Fork,
+    cwd: &Path,
+    zforge_dir: &Path,
+    vars_with_lang: &VarsExt<'_>,
+    force: bool,
+    global_store: Option<&Path>,
+    stats: &mut InitStats,
+) -> Result<()> {
+    let agents_md = cli_instructions(&apply_vars_ext(
+        include_str!("../../templates/AGENTS.md"),
+        vars_with_lang,
+    ));
+    let created = instructions::write_and_report(cwd, "AGENTS.md", &agents_md, force)?;
+    stats.record(created);
+
+    // `model:` comes from models.yaml under the fork's own name; none
+    // chosen → no line, and the client's default applies.
+    let rel = fork.agents_dir();
+    let agents_dir = cwd.join(&rel);
+    std::fs::create_dir_all(&agents_dir)?;
+    let (agents, target_label) = materialize_agents_for(
+        &fork.name,
+        cwd,
+        zforge_dir,
+        &agents_dir,
+        global_store,
+        force,
+        &|_| String::new(),
+    )?;
+    println!(
+        "{} {rel}/ — {} files (model resolved per {}) ← {}",
+        label(agents.written() > 0),
+        agents.written(),
+        fork.name,
+        target_label
+    );
+    report_kept(&agents, "zforge init --force");
+
+    match crate::cli::fork::remember(fork) {
+        Ok(true) => println!(
+            "{} registry.yaml — {} recorded as a fork of {}",
+            "✓".green(),
+            fork.name,
+            fork.base
+        ),
+        Ok(false) => {}
+        Err(e) => eprintln!(
+            "  {} could not record the fork in the registry ({e:#}); pass --fork {} again \
+             next time",
+            "⚠".yellow(),
+            fork.base
+        ),
+    }
+
+    println!(
+        "{} no MCP server registered for {}: AGENTS.md names the zforge shell commands. If \
+         {} lets users add MCP servers, run {}",
+        "–".dimmed(),
+        fork.name,
+        fork.name,
+        format!("zforge mcp register --agent {}", fork.name).cyan()
+    );
+    Ok(())
+}
+
 fn scaffold_opencode(
     cwd: &Path,
     zforge_dir: &Path,
@@ -801,7 +937,11 @@ pub(crate) fn rerender_agents(
     let src = config.agents_dir();
     let language = config.project.language.clone();
     let mut done = Vec::new();
-    for client in ["claude", "codex", "opencode"] {
+    let forks = crate::cli::fork::known();
+    let clients = ["claude", "codex", "opencode"]
+        .into_iter()
+        .chain(forks.iter().map(|f| f.name.as_str()));
+    for client in clients {
         let rel = format!(".{client}/agents");
         let dst = project_root.join(&rel);
         if !dst.is_dir() {

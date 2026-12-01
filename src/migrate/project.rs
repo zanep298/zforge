@@ -305,7 +305,7 @@ mod tests {
         for gone in [
             "root_dir",
             "opencode",
-            "tasks:",
+            "  tasks:",
             "memory:",
             "\nreview:",
             "auto_approve",
@@ -317,7 +317,7 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("execution:\n  # Code → verify"), "{out}");
-        assert!(out.contains("# budget_usd: 5.0"));
+        assert!(out.contains("# notify_command:"));
     }
 
     #[test]

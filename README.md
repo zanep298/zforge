@@ -13,6 +13,8 @@ Agree on the work, then let an agent build it.
 
 **Codex** and **OpenCode** can prepare intakes and follow runs through the MCP
 server. The decisions stay yours.
+A client forked from OpenCode under another name can do the same through
+the `zforge` commands (`zforge init --agent <name> --fork opencode`).
 
 ## Install
 
@@ -100,6 +102,7 @@ zforge readiness FEAT-1
 zforge handover FEAT-1
 zforge run HANDOVER-001         # every task, then the integration check; --async for background
 zforge run status HANDOVER-001
+zforge run walkthrough HANDOVER-001   # once verified: what was built, explained
 
 # Where things stand, and what to run next
 zforge status
@@ -136,6 +139,7 @@ handover: pins the accepted snapshots of every file
   → integration run: merges the leaf tasks' outputs and runs the
     "Integration verification" checks of the breakdown (else
     project.integration_command, else the test command)
+  → zforge run walkthrough: what was built, explained (optional)
   → you merge
   → zforge knowledge index then reports the requirements as integrated
 ```
@@ -164,6 +168,19 @@ Some details of a run:
   task names. A protected test that has to change calls for a change request.
 - **Review per task.** A task's frontmatter `review: true` or `review: false`
   overrides `execution.review` for that task.
+- **Skeleton.** `03-solution.md` has a `## Skeleton` section: each
+  production file the change adds or changes with its one responsibility,
+  the public signatures, and the core flow as numbered comment steps. You
+  decide the structure there, before any code exists. It binds like a
+  decision: a file, public signature or step order outside it calls for a
+  change request, and the reviewer checks the code against it. Private
+  helpers, local names and tests are the agent's. A full-profile solution
+  without the section gets a warning at review.
+- **Decisions answered.** The reviewer answers for each binding decision
+  (`D-n`) of the solution: `kept — path:line`, `not touched` or `violated`.
+  A violated decision is never approved, and an approval that says nothing
+  about a decision the task cites does not count. `zforge run status` shows
+  the answers (`decisions: D-1 kept (…)`).
 - **Stuck.** A run stops early with `stuck: …` when two attempts in a row
   fail on the same tests, since the next attempt would get the same feedback.
   `execution.test_timeout_secs` (default 300) bounds one run of the test
@@ -178,6 +195,24 @@ Some details of a run:
   failing again, the run fails with an `infra:` reason, and the next
   `zforge run HANDOVER-…` retries it.
 
+### Understanding what was built
+
+A verified integration shows the code is right; it does not make you
+understand it. Once a handover's integration is verified:
+
+```bash
+zforge run walkthrough HANDOVER-001
+```
+
+One read-only agent call, on a throwaway checkout of the integration's
+output, walks the change in execution order — grouped by requirement and
+binding decision, not by file — and ends with what the change does outside
+the design, where you would edit for likely changes of requirement, and
+three scenario questions to check yourself. Every `path:line` it cites is
+opened in the output; those that do not exist are listed at the end as
+unconfirmed. The result is printed and written to the integration run's
+`walkthrough.md`. It is a reading aid: nothing is recorded or decided.
+
 ### Project knowledge
 
 `zforge onboard` probes the project without calling a model and writes
@@ -190,6 +225,23 @@ stale. Runs get the relevant parts in their prompt: conventions and rules the
 task cites or whose paths it touches first, then the others within
 `knowledge.general_limit` (default 8000 bytes; 0 lists them by ID only).
 Agents can look up more with `zforge knowledge get <ID…> | --module | --grep`.
+
+**Directions.** The knowledge drafted from the code says how the code is
+now. Where you want it to go — even where it is not there yet — you write
+yourself, under a `## Direction` section of `rules.md`:
+
+```
+## Direction
+- DIR-001: Campaign behavior lives once in the campaign module; a campaign
+  type turns it on by config, and gets a module of its own only for what no
+  other type can use.
+```
+
+A direction needs no `path:line` evidence and never goes stale. It is
+reviewed and accepted like any item (`zforge onboard review rules.md`, then
+`/accept knowledge rules.md`). Every intake, run and review then gets every
+direction, above the rest, and is told it wins over the conventions, the
+rules and the existing code. Agents never write or change one.
 
 ### Questions and fixes across intakes
 
@@ -240,6 +292,15 @@ default) or several (`codex`, `opencode`, `all`).
 | `zforge init --agent codex` | `.zforge/`, `AGENTS.md`, `.codex/agents/`, `.codex/README.md` | Yes: `~/.codex/config.toml` |
 | `zforge init --agent opencode` | `.zforge/`, `AGENTS.md`, `.opencode/agents/` | Yes: `~/.config/opencode/opencode.json` |
 | `zforge init --agent all` | All of the above | Yes: Codex and OpenCode |
+| `zforge init --agent <name> --fork opencode` | `.zforge/`, `AGENTS.md` (shell commands instead of MCP tools), `.<name>/agents/` | No: run `zforge mcp register --agent <name>` if the client allows it |
+
+**A fork of OpenCode.** A client forked from OpenCode under another name
+(its own binary and its own paths) is set up with `--agent <name> --fork
+opencode`. zforge remembers the name, so later commands need only
+`--agent <name>`. A fork is set up for intake work: its `AGENTS.md` names
+the `zforge` shell commands, since a fork may reserve MCP servers for its
+administrator. Runs still call the project's runner (`claude`), and you
+type your decisions in a terminal.
 
 Init also does the following:
 
@@ -277,6 +338,7 @@ zforge mcp register                    # Claude Code, Codex and OpenCode (defaul
 zforge mcp register --agent claude     # Claude Code only (uses `claude mcp add`)
 zforge mcp register --agent codex      # Codex (writes ~/.codex/config.toml)
 zforge mcp register --agent opencode   # OpenCode (writes ~/.config/opencode/opencode.json)
+zforge mcp register --agent <name>     # a fork set up with init --fork (writes ~/.config/<name>/<name>.json)
 zforge mcp register --force            # re-register, overwriting any existing entry
 ```
 
@@ -307,7 +369,7 @@ zforge models unset code
 
 | Command | Description |
 |---------|-------------|
-| `zforge init [--agent …] [--force] [--local] [--git-exclude] [--no-install]` | Set up the project for a client |
+| `zforge init [--agent …] [--fork opencode] [--force] [--local] [--git-exclude] [--no-install]` | Set up the project for a client |
 | `zforge install [--force]` | Populate or refresh the global store `~/.zforge/` (your edits kept; `--force` replaces them, archiving copies) |
 | `zforge doctor [--json]` | Check the Claude Code setup: CLI, agents, skills, MCP, hooks, trust, runs left behind |
 | `zforge status [--global] [--json]` | Every intake, its handovers and runs, and the next step |
@@ -326,6 +388,7 @@ zforge models unset code
 | `zforge handover <ID>` | Hand the accepted contract over (interactive terminal only) |
 | `zforge run <HANDOVER> [--task T \| --integration] [--async]` | Build a handover, one task of it, or its integration check |
 | `zforge run status\|list\|log\|wait\|cancel\|retry\|clean` | Follow and manage runs |
+| `zforge run walkthrough <HANDOVER>` | Explain what a verified handover built, with checked `path:line` |
 | `zforge run compare <RUN> <RUN>… [--check <cmd>]` | Compare runs side by side |
 | `zforge run prune-branches [--dry-run]` | Delete merged `zforge/*` branches of finished runs |
 | `zforge models [set\|unset]` | Which model runs each phase |

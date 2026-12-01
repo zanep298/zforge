@@ -234,7 +234,16 @@ pub(crate) fn intake_ids(project_root: &Path) -> Vec<String> {
 }
 
 fn intake_status(project_root: &Path, intake: &Intake) -> Result<IntakeStatus> {
-    let docs = review::statuses(intake)?;
+    let mut docs = review::statuses(intake)?;
+    // The breakdown and tasks the runs own wait on no decision of the user's.
+    let agent_tasks: Vec<String> = if intake.agent_owns_tasks() {
+        docs.iter()
+            .filter(|d| crate::intake::lint::run_owned(&d.file))
+            .map(|d| d.file.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let stale_why: BTreeMap<String, String> = readiness::stale_reasons(intake)?
         .into_iter()
         .map(|(f, why)| (f, why.join("; ")))
@@ -257,8 +266,16 @@ fn intake_status(project_root: &Path, intake: &Intake) -> Result<IntakeStatus> {
     }
     let files: BTreeMap<String, String> = docs
         .iter()
-        .map(|d| (d.file.clone(), label(d.state, d.has_draft)))
+        .map(|d| {
+            let l = if agent_tasks.contains(&d.file) {
+                "owned by runs".to_string()
+            } else {
+                label(d.state, d.has_draft)
+            };
+            (d.file.clone(), l)
+        })
         .collect();
+    docs.retain(|d| !agent_tasks.contains(&d.file));
     let next = next_step(
         &intake.id,
         &docs,
@@ -321,8 +338,9 @@ fn next_step(
     let in_review = named(&|d| d.state == DocState::InReview);
     if !in_review.is_empty() {
         return format!(
-            "decide on {}: type `/accept all` or `/revise <file>: <note>` to Claude Code, \
-             or `zforge intake accept|revise {id} <file>` in a terminal",
+            "decide on {}: type `/accept all` (or `/handover` to accept and hand over) or \
+             `/revise <file>: <note>` to Claude Code, or `zforge intake accept|revise {id} <file>` \
+             in a terminal",
             few(&in_review)
         );
     }

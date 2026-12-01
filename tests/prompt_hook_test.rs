@@ -30,7 +30,7 @@ impl Project {
         std::fs::write(
             root.join(".zforge/config.yaml"),
             "project:\n  name: t\n  language: shell\n  test_command: \"sh test.sh\"\n\
-             execution:\n  budget_usd: 1.0\n",
+             execution:\n  budget_usd: 1.0\n  after_accept: none\n",
         )
         .unwrap();
         std::fs::write(root.join("test.sh"), "echo ok\n").unwrap();
@@ -61,6 +61,17 @@ impl Project {
         p
     }
 
+    /// Set `execution.after_accept` (the tests above keep it `none`).
+    fn after_accept(&self, mode: &str) {
+        let cfg = self.root.join(".zforge/config.yaml");
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        std::fs::write(
+            &cfg,
+            text.replace("after_accept: none", &format!("after_accept: {mode}")),
+        )
+        .unwrap();
+    }
+
     fn git(&self, args: &[&str]) {
         let out = Command::new("git")
             .args(args)
@@ -76,7 +87,10 @@ impl Project {
         let files = [
             (
                 "01-outcome.md",
-                "# F\n\n## Requirements\n\n- REQ-001: add returns the sum\n\n## Open questions\n",
+                // The user owns the tasks here, so the hook's handling of
+                // task files is exercised; `owned_breakdown_and_tasks_…`
+                // checks the default.
+                "---\ntasks: user\n---\n# F\n\n## Requirements\n\n- REQ-001: add returns the sum\n\n## Open questions\n",
             ),
             (
                 "02-behavior.md",
@@ -384,8 +398,178 @@ fn handover_records_the_manifest_through_the_prompt() {
 }
 
 #[test]
+fn handover_accepts_what_is_under_review_in_the_same_decision() {
+    let p = Project::new();
+    p.review("F", &ALL);
+    let v = p.say("/handover").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✓ accepted 01-outcome.md rev 1"), "{v}");
+    assert!(seen.contains("✓ HANDOVER-001 recorded: TASK-001"), "{v}");
+    for f in ALL {
+        assert_eq!(p.state("F", f), "accepted", "{f}");
+    }
+    let m: Value = serde_json::from_str(
+        &std::fs::read_to_string(p.dir("F").join(".records/handovers/HANDOVER-001.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(m["files"].as_array().unwrap().len(), ALL.len());
+    // Each acceptance went through the prompt, like `/accept all`.
+    let accepted: Vec<Value> = p
+        .decisions("F")
+        .into_iter()
+        .filter(|d| d["decision"] == "accepted")
+        .collect();
+    assert_eq!(accepted.len(), ALL.len());
+    assert!(accepted.iter().all(|d| d["channel"] == "claude-prompt"));
+}
+
+#[test]
+fn handover_refused_when_a_file_under_review_was_edited_since() {
+    let p = Project::new();
+    p.review("F", &ALL);
+    let task = p.dir("F").join("tasks/TASK-001.md");
+    let text = std::fs::read_to_string(&task).unwrap();
+    std::fs::write(&task, format!("{text}\nedited\n")).unwrap();
+    let v = p.say("/handover").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✗ tasks/TASK-001.md"), "{v}");
+    assert!(seen.contains("not handed over"), "{v}");
+    assert!(!p.dir("F").join(".records/handovers").exists());
+}
+
+/// `tasks: agent`: the user settles the four stages; `review --all` leaves
+/// the task out, and `/handover` pins it as it is — never accepted.
+#[test]
+fn agent_owned_tasks_are_pinned_without_a_decision() {
+    let p = Project::new();
+    let outcome = p.dir("F").join("01-outcome.md");
+    let text = std::fs::read_to_string(&outcome).unwrap();
+    std::fs::write(&outcome, format!("---\ntasks: agent\n---\n\n{text}")).unwrap();
+    p.zforge(&["intake", "review", "F", "--all"]);
+    assert_eq!(p.state("F", "tasks/TASK-001.md"), "draft");
+    let status = p.zforge(&["status", "--json"]);
+    assert!(status.contains("owned by runs"), "{status}");
+
+    let v = p.say("/handover").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✓ HANDOVER-001 recorded: TASK-001"), "{v}");
+    assert!(!seen.contains("accepted tasks/TASK-001.md"), "{v}");
+    let task: Vec<Value> = p
+        .decisions("F")
+        .into_iter()
+        .filter(|d| d["file"] == "tasks/TASK-001.md")
+        .collect();
+    assert_eq!(task.len(), 1, "{task:?}");
+    assert_eq!(task[0]["decision"], "pinned");
+    assert_eq!(task[0]["revision"], 1);
+    assert!(p
+        .dir("F")
+        .join(".records/revisions/tasks__TASK-001/1.md")
+        .is_file());
+
+    // Edited after: the next handover pins the new text as revision 2.
+    let t = p.dir("F").join("tasks/TASK-001.md");
+    let text = std::fs::read_to_string(&t).unwrap();
+    std::fs::write(&t, text.replace("## Output", "## Output\nAlso logged.")).unwrap();
+    let v = p.say("/handover F").unwrap();
+    assert!(user_sees(&v).contains("✓ HANDOVER-002"), "{v}");
+    let m: Value = serde_json::from_str(
+        &std::fs::read_to_string(p.dir("F").join(".records/handovers/HANDOVER-002.json")).unwrap(),
+    )
+    .unwrap();
+    let pin = m["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["file"] == "tasks/TASK-001.md")
+        .unwrap()
+        .clone();
+    assert_eq!(pin["revision"], 2);
+}
+
+/// `after_accept: handover`: the acceptance that leaves the intake ready
+/// hands it over in the same message; one that leaves files to settle
+/// does not.
+#[test]
+fn accepting_the_last_file_hands_the_intake_over() {
+    let p = Project::new();
+    p.after_accept("handover");
+    p.review("F", &ALL);
+    let v = p.say("/accept F 01").unwrap();
+    assert!(!user_sees(&v).contains("HANDOVER"), "{v}");
+    assert!(!user_sees(&v).contains("not handed over"), "{v}");
+
+    let v = p.say("/accept all").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✓ HANDOVER-001 recorded: TASK-001"), "{v}");
+    assert!(!seen.contains("running in the background"), "{v}");
+    let m: Value = serde_json::from_str(
+        &std::fs::read_to_string(p.dir("F").join(".records/handovers/HANDOVER-001.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(m["channel"], "claude-prompt");
+
+    // Handed over as it is: `/handover` says so rather than repeating it.
+    let v = p.say("/handover").unwrap();
+    assert!(user_sees(&v).contains("already handed over"), "{v}");
+}
+
+/// `after_accept: run` (the default): the run starts in the background.
+#[test]
+fn accepting_the_last_file_starts_the_run() {
+    let p = Project::new();
+    p.after_accept("run");
+    p.review("F", &ALL);
+    let v = p.say("/accept all").unwrap();
+    let seen = user_sees(&v);
+    assert!(seen.contains("✓ HANDOVER-001 recorded"), "{v}");
+    assert!(
+        seen.contains("F/HANDOVER-001 running in the background"),
+        "{v}"
+    );
+    assert!(model_sees(&v).contains("do not start it again"), "{v}");
+    assert!(p
+        .root
+        .join(".zforge/runs/features/F/HANDOVER-001/launch.pid")
+        .is_file());
+}
+
+#[test]
 fn outside_a_project_the_decision_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let v = hook(dir.path(), dir.path(), "/accept all").unwrap();
     assert!(user_sees(&v).contains("not in a zforge project"), "{v}");
+}
+
+/// By default the runs own the breakdown and tasks: `/accept all` records
+/// 01–03 only, and `/handover` pins the breakdown and tasks as they are.
+#[test]
+fn owned_breakdown_and_tasks_are_pinned_not_accepted() {
+    let p = Project::new();
+    let outcome = p.dir("F").join("01-outcome.md");
+    let text = std::fs::read_to_string(&outcome).unwrap();
+    std::fs::write(&outcome, text.replace("---\ntasks: user\n---\n", "")).unwrap();
+    p.zforge(&["intake", "review", "F", "--all"]);
+
+    let v = p.say("/accept all").unwrap();
+    assert!(!user_sees(&v).contains('✗'), "{v}");
+    for f in ["01-outcome.md", "02-behavior.md", "03-solution.md"] {
+        assert_eq!(p.state("F", f), "accepted", "{f}");
+    }
+    let accepted: Vec<Value> = p
+        .decisions("F")
+        .into_iter()
+        .filter(|d| d["decision"] == "accepted")
+        .collect();
+    assert_eq!(accepted.len(), 3, "{accepted:?}");
+
+    let v = p.say("/handover").unwrap();
+    assert!(user_sees(&v).contains("HANDOVER-001"), "{v}");
+    let pinned: Vec<String> = p
+        .decisions("F")
+        .into_iter()
+        .filter(|d| d["decision"] == "pinned")
+        .map(|d| d["file"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(pinned, ["04-breakdown.md", "tasks/TASK-001.md"]);
 }

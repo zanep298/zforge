@@ -5,7 +5,7 @@
 //! nothing.
 
 use super::feature::{FeatureState, Progress};
-use super::record::{Run, RunEvent, RunMeta, RunState};
+use super::record::{Evidence, ReviewEvidence, Run, RunEvent, RunMeta, RunState, RunStatus};
 use anyhow::Result;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -92,15 +92,28 @@ fn progress_detail(p: &Progress) -> String {
 }
 
 /// One line per event.
+/// " (up to $X)" for an older run that had an allotment.
+fn up_to(allotted: Option<f64>) -> String {
+    allotted
+        .map(|a| format!(" (up to ${a:.2})"))
+        .unwrap_or_default()
+}
+
+/// A call that reported no cost: an older run counted its allotment.
+fn cost_unknown(allotted: Option<f64>) -> String {
+    match allotted {
+        Some(a) => format!("cost unknown (counted ${a:.2})"),
+        None => "cost unknown".to_string(),
+    }
+}
+
 pub fn event_line(e: &RunEvent) -> String {
     let t = e.at().format("%H:%M:%S");
     match e {
         RunEvent::Started { pid, .. } => format!("{t} started (worker {pid})"),
         RunEvent::AttemptStarted {
             n, allotted_usd, ..
-        } => {
-            format!("{t} attempt {n} started (up to ${allotted_usd:.2})")
-        }
+        } => format!("{t} attempt {n} started{}", up_to(*allotted_usd)),
         RunEvent::Attempt {
             n,
             exit_code,
@@ -111,12 +124,12 @@ pub fn event_line(e: &RunEvent) -> String {
             "{t} attempt {n} finished, exit {exit_code}, {}",
             match cost_usd {
                 Some(c) => format!("${c:.2}"),
-                None => format!("cost unknown (counted ${allotted_usd:.2})"),
+                None => cost_unknown(*allotted_usd),
             }
         ),
         RunEvent::VerifyStarted { .. } => format!("{t} verifying"),
         RunEvent::ReviewStarted { allotted_usd, .. } => {
-            format!("{t} review started (up to ${allotted_usd:.2})")
+            format!("{t} review started{}", up_to(*allotted_usd))
         }
         RunEvent::Reviewed {
             approved,
@@ -133,7 +146,7 @@ pub fn event_line(e: &RunEvent) -> String {
             },
             match cost_usd {
                 Some(c) => format!("${c:.2}"),
-                None => format!("cost unknown (counted ${allotted_usd:.2})"),
+                None => cost_unknown(*allotted_usd),
             },
             if findings.is_empty() {
                 String::new()
@@ -142,11 +155,17 @@ pub fn event_line(e: &RunEvent) -> String {
             }
         ),
         RunEvent::Verified {
-            candidate, commit, ..
+            candidate,
+            commit,
+            tests_changed,
+            evidence,
+            ..
         } => format!(
-            "{t} verified — candidate {}{}",
+            "{t} verified — candidate {}{}{}{}",
             short(candidate),
-            output_note(commit.as_deref())
+            output_note(commit.as_deref()),
+            tests_note(tests_changed),
+            evidence_note(evidence.as_ref())
         ),
         RunEvent::VerifyFailed {
             candidate,
@@ -250,8 +269,10 @@ pub fn summary(meta: &RunMeta, state: &RunState) -> String {
     );
     let _ = writeln!(
         out,
-        "  budget ${:.2}, spent ${:.2}{}; {} attempt(s), {} verification(s)",
-        meta.budget_usd,
+        "  {}spent ${:.2}{}; {} attempt(s), {} verification(s)",
+        meta.budget_usd
+            .map(|b| format!("budget ${b:.2}, "))
+            .unwrap_or_default(),
         state.cost_usd,
         state
             .in_flight_usd
@@ -265,6 +286,9 @@ pub fn summary(meta: &RunMeta, state: &RunState) -> String {
     }
     if let Some(o) = &state.output {
         let _ = writeln!(out, "  output {o} on {}", meta.branch);
+    }
+    for line in evidence_lines(state) {
+        let _ = writeln!(out, "  {line}");
     }
     if let Some(r) = &meta.retry_of {
         let _ = writeln!(out, "  retry of {r}");
@@ -301,17 +325,137 @@ fn contract_files(project_root: &Path, meta: &RunMeta) -> Vec<String> {
         .collect()
 }
 
+/// What a pass excused or left unchecked, in one clause (V153-003).
+fn evidence_note(evidence: Option<&Evidence>) -> String {
+    let Some(e) = evidence else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    if e.no_op() {
+        parts.push("no change, the review found the task already met".to_string());
+    }
+    if !e.baseline_tolerated.is_empty() {
+        parts.push(format!(
+            "failing before the change too: {}",
+            e.baseline_tolerated.join(", ")
+        ));
+    }
+    if !e.not_checked.is_empty() {
+        parts.push(format!("not checked: {}", e.not_checked.join(", ")));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", parts.join("; "))
+    }
+}
+
+/// The evidence lines of a verified run's summary (V153-003): what was run,
+/// what was excused or left unchecked, the review and the change. A run
+/// verified before it was recorded says so instead of looking clean.
+pub fn evidence_lines(state: &RunState) -> Vec<String> {
+    if state.status != RunStatus::Verified {
+        return Vec::new();
+    }
+    if let Some(from) = &state.reused_from {
+        return vec![format!("evidence: as recorded on {from}")];
+    }
+    let Some(e) = &state.evidence else {
+        return vec!["evidence: unknown (verified before zforge recorded it)".to_string()];
+    };
+    let mut out = Vec::new();
+    let scope = if e.packages.is_empty() {
+        "whole".to_string()
+    } else {
+        format!(
+            "narrowed to {} package(s) the change reaches",
+            e.packages.len()
+        )
+    };
+    for c in &e.commands {
+        out.push(format!("verified by `{c}` ({scope})"));
+    }
+    let known: Vec<&String> = state
+        .tolerated
+        .iter()
+        .filter(|t| !e.baseline_tolerated.contains(t))
+        .collect();
+    if known.is_empty() && e.baseline_tolerated.is_empty() && e.not_checked.is_empty() {
+        out.push("tests: every test the command ran passed".to_string());
+    }
+    if !known.is_empty() {
+        out.push(format!(
+            "tests: known failures not counted: {}",
+            known
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !e.baseline_tolerated.is_empty() {
+        out.push(format!(
+            "tests: failing the same way before the change, not counted: {}",
+            e.baseline_tolerated.join(", ")
+        ));
+    }
+    if !e.not_checked.is_empty() {
+        out.push(format!(
+            "not checked (tests never ran; on the known-failure list): {}",
+            e.not_checked.join(", ")
+        ));
+    }
+    out.push(match &e.review {
+        ReviewEvidence::Approved { why } => format!("review: approved ({why})"),
+        ReviewEvidence::Skipped { why } => format!("review: skipped ({why})"),
+        ReviewEvidence::Unknown => "review: unknown".to_string(),
+    });
+    if !e.decisions.is_empty() {
+        out.push(format!(
+            "decisions: {}",
+            e.decisions
+                .iter()
+                .map(|d| match d.note.is_empty() {
+                    true => format!("{} {}", d.id, d.status.as_str()),
+                    false => format!("{} {} ({})", d.id, d.status.as_str(), d.note),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    match e.changed_files {
+        Some(0) => out.push("change: none — the review found the task already met".to_string()),
+        Some(n) => out.push(format!("change: {n} file(s) since the task started")),
+        None => {}
+    }
+    out
+}
+
+/// The protected tests a pass updated (`tasks: agent`), for the reader.
+fn tests_note(tests: &[String]) -> String {
+    match tests {
+        [] => String::new(),
+        t => format!("; updated protected tests: {}", t.join(", ")),
+    }
+}
+
 /// Verifications, newest last, with the candidate each tested.
 fn verifications(events: &[RunEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match e {
             RunEvent::Verified {
-                candidate, commit, ..
+                candidate,
+                commit,
+                tests_changed,
+                evidence,
+                ..
             } => Some(format!(
-                "passed — candidate {}{}",
+                "passed — candidate {}{}{}{}",
                 short(candidate),
-                output_note(commit.as_deref())
+                output_note(commit.as_deref()),
+                tests_note(tests_changed),
+                evidence_note(evidence.as_ref())
             )),
             RunEvent::VerifyFailed {
                 candidate,

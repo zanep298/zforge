@@ -1,0 +1,57 @@
+# Walkthrough of {{intake_id}} / {{handover_id}}
+
+The work below was built by agents from a contract the user accepted, and
+its integration check passed. The user did not write this code and now has
+to own it. Walk them through it so they can hold an accurate model of it:
+where each piece of logic lives, in what order it runs, why it is there, and
+where they would change it.
+
+You are in a checkout of the integration's output (`{{output}}`). **Do not
+change any file.** Read the code, and use `git diff {{base}} {{output}}` and
+`git log {{base}}..{{output}}` to see what changed. Explain from the code
+and the diff as they are — never from what a commit message or a summary
+claims.
+
+## Files changed
+
+```text
+{{stat}}
+```
+
+## What to write
+
+Write in the language the accepted stages below are written in. Markdown,
+no preamble, no closing remarks. Sections in this order:
+
+1. One section per requirement or group of requirements the change serves:
+   `## <n>. <what it does> — REQ-…, D-…`. In each:
+   - a first line `Flow:` with the path through the code in execution
+     order, from the entry point, as `path:line` Name → `path:line` Name;
+   - two to five bullets: what each step does, where the business rule
+     sits and why there, which state changes and in which transaction, and
+     what happens on the important failure. Name the binding decision
+     (`D-n`) or skeleton line a step follows.
+2. `## Outside the design` — anything the change does that no requirement,
+   behavior row, binding decision or skeleton line asks for, each with its
+   `path:line`. Write `None.` when there is none.
+3. `## Where to change it` — three to five likely changes of requirement,
+   each with the `path:line` the user would edit first.
+4. `## Check yourself` — three short scenario questions whose answers are
+   in the code you cited (a race, a failure half way, a retry, a boundary
+   value). Questions only, no answers.
+
+Rules:
+
+- Every claim about the code carries a `path:line` (or `path:line-line`),
+  with the path relative to the current directory and the line as it is in
+  this checkout. zforge opens each one; a citation that does not exist is
+  reported to the user as unconfirmed.
+- Follow execution order, not file order. Do not list files or summarize
+  the diff file by file.
+- Leave out what the user already decided and can read in the stages; say
+  only how the code realizes it.
+- At most {{words}} words.
+
+## The accepted stages
+
+{{stage_context}}

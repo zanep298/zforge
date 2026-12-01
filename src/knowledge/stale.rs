@@ -16,9 +16,9 @@
 use super::items::{self, Cite};
 use super::Knowledge;
 use crate::intake::record;
+use crate::run::git::Blobs;
 use anyhow::Result;
 use serde::Serialize;
-use std::path::Path;
 
 /// Why a cite no longer matches the code it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -71,6 +71,7 @@ impl Report {
 /// with unreadable evidence before a file can be accepted at all.
 pub fn check(k: &Knowledge) -> Result<Report> {
     let mut report = Report::default();
+    let mut blobs = Blobs::new(&k.dir);
     for file in super::FILES {
         let status = super::file_status(k, file)?;
         let Some(accepted) = &status.accepted else {
@@ -84,7 +85,7 @@ pub fn check(k: &Knowledge) -> Result<Report> {
         };
         for item in items::items(&text) {
             for cite in item.evidence {
-                match check_cite(&k.dir, &pinned, &cite) {
+                match check_cite(&mut blobs, &pinned, &cite) {
                     CiteState::Fresh => {}
                     CiteState::Moved { start, end } => report.moved.push(Moved {
                         id: item.id.clone(),
@@ -112,11 +113,11 @@ enum CiteState {
     Stale(Reason),
 }
 
-fn check_cite(dir: &Path, pinned: &str, cite: &Cite) -> CiteState {
+fn check_cite(blobs: &mut Blobs, pinned: &str, cite: &Cite) -> CiteState {
     // The evidence was checked to exist at `pinned` when the file was
     // linted for review; if it cannot be read now, `pinned` itself (or its
     // blob) is unreadable — report it rather than silently skip it.
-    let Some(pinned_text) = show_at(dir, pinned, &cite.path) else {
+    let Some(pinned_text) = blobs.show(pinned, &cite.path) else {
         return CiteState::Stale(Reason::Changed);
     };
     let pinned_lines: Vec<&str> = pinned_text.lines().collect();
@@ -126,7 +127,7 @@ fn check_cite(dir: &Path, pinned: &str, cite: &Cite) -> CiteState {
     }
     let block = pinned_lines[start - 1..end].join("\n");
 
-    let Some(head_text) = show_at(dir, "HEAD", &cite.path) else {
+    let Some(head_text) = blobs.show("HEAD", &cite.path) else {
         return CiteState::Stale(Reason::Gone);
     };
     let head_lines: Vec<&str> = head_text.lines().collect();
@@ -156,18 +157,10 @@ fn find_block(lines: &[&str], block: &str) -> Option<usize> {
         .map(|i| i + 1)
 }
 
-/// `git show <rev>:<path>`'s raw output, or `None` when the path does not
-/// exist at that revision.
-fn show_at(dir: &Path, rev: &str, path: &str) -> Option<String> {
-    let out = crate::run::git::run(dir, &["show", &format!("{rev}:{path}")]).ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")

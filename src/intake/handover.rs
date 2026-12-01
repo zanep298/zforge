@@ -71,7 +71,10 @@ pub struct Baseline {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Policy {
     pub max_iterations: u32,
-    pub budget_usd: f64,
+    /// What each task could spend, in handovers before zforge 1.6. Runs
+    /// are no longer limited by cost; kept so older manifests load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
 }
 
 fn dir(intake: &Intake) -> PathBuf {
@@ -142,8 +145,131 @@ pub fn create_as(
     if r.files != confirmed {
         bail!("the accepted revisions changed after they were shown; check readiness again");
     }
+    write_manifest(intake, project_root, config, r, who)
+}
+
+/// Every file of the intake sent for review and not decided on, at the
+/// revision under review, in decision order: what [`accept_and_create_as`]
+/// accepts before handing over, shown to the user first.
+pub fn pending(intake: &Intake) -> Result<Vec<Pinned>> {
+    let statuses = super::review::statuses(intake)?;
+    // A breakdown or task the runs own is pinned as it is, not accepted.
+    let agent = intake.agent_owns_tasks();
+    Ok(super::batch::under_review(intake)?
+        .into_iter()
+        .filter(|f| !(agent && super::lint::run_owned(f)))
+        .filter_map(|f| {
+            let rev = statuses.iter().find(|s| s.file == f)?.in_review.clone()?;
+            Some(Pinned {
+                file: f,
+                revision: rev.revision,
+                sha256: rev.sha256,
+            })
+        })
+        .collect())
+}
+
+/// The pins of the breakdown and tasks the runs own, as they are now:
+/// shown with [`pending`] before [`accept_and_create_as`], which pins them
+/// without accepting them. Empty when the user owns the tasks.
+pub fn task_pins(intake: &Intake) -> Result<Vec<Pinned>> {
+    if !intake.agent_owns_tasks() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for s in super::review::statuses(intake)? {
+        if !super::lint::run_owned(&s.file) {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(intake.dir.join(&s.file)) {
+            out.push(readiness::agent_pin(&s, &text));
+        }
+    }
+    Ok(out)
+}
+
+/// What [`accept_and_create_as`] recorded.
+pub struct AcceptedHandover {
+    /// Each file accepted (or refused), in the order decided.
+    pub accepted: Vec<super::batch::Decided>,
+    /// The manifest, or why there is none: a file refused, or readiness
+    /// failing once everything was accepted.
+    pub handover: Result<Manifest>,
+}
+
+/// Accept `shown` — the files under review the user was shown, exactly at
+/// those revisions ([`pending`]), followed by the agent-owned tasks' pins
+/// ([`task_pins`]), which are pinned, not accepted — and hand the intake
+/// over, in one decision under one lock. Nothing is accepted when what is under review moved since it was
+/// shown; nothing is handed over when a file is refused or readiness then
+/// fails (the acceptances stay recorded, as if `/accept all` had been
+/// typed). The pinned files must be the ones shown or accepted before.
+pub fn accept_and_create_as(
+    intake: &Intake,
+    project_root: &Path,
+    requested: &[String],
+    config: &Config,
+    shown: &[Pinned],
+    who: &Decider,
+) -> Result<AcceptedHandover> {
+    let _lock = super::review::lock(intake)?;
+    let to_accept = pending(intake)?;
+    let mut now = to_accept.clone();
+    now.extend(task_pins(intake)?);
+    if now != shown {
+        bail!("the files under review changed after they were shown; nothing recorded");
+    }
+    let before: Vec<Pinned> = super::review::statuses(intake)?
+        .into_iter()
+        .filter_map(|s| {
+            let a = s.accepted?;
+            Some(Pinned {
+                file: s.file,
+                revision: a.revision,
+                sha256: a.sha256,
+            })
+        })
+        .collect();
+    let files: Vec<String> = to_accept.iter().map(|p| p.file.clone()).collect();
+    let accepted = super::batch::accept_all_locked(intake, &files, who)?;
+    let handover = (|| {
+        if let Some((f, _)) = accepted.iter().find(|(_, r)| r.is_err()) {
+            bail!("not handed over: {f} was not accepted");
+        }
+        let r = readiness::check(intake, project_root, requested, config)?
+            .with(readiness::runtime(project_root))
+            .with_project(config);
+        if !r.ready {
+            bail!(
+                "not handed over: {} is not ready:\n{}",
+                intake.id,
+                readiness::render(&r).trim_end()
+            );
+        }
+        let seen = |p: &Pinned| shown.contains(p) || before.contains(p);
+        if let Some(p) = r.files.iter().find(|p| !seen(p)) {
+            bail!(
+                "not handed over: {} rev {} was not shown; check readiness again",
+                p.file,
+                p.revision
+            );
+        }
+        write_manifest(intake, project_root, config, r, who)
+    })();
+    Ok(AcceptedHandover { accepted, handover })
+}
+
+/// Write the next manifest for readiness `r`, with the lock held.
+fn write_manifest(
+    intake: &Intake,
+    project_root: &Path,
+    config: &Config,
+    r: readiness::Readiness,
+    who: &Decider,
+) -> Result<Manifest> {
     let commit = git_head(project_root)?;
     let n = list(intake)?.len() + 1;
+    pin_agent_tasks(intake, &r.files, &format!("HANDOVER-{n:03}"), who)?;
     let k = Knowledge::open(config);
     let mut knowledge_pins = Vec::new();
     for f in knowledge::FILES {
@@ -189,7 +315,7 @@ pub fn create_as(
         },
         policy: Policy {
             max_iterations: config.execution.max_iterations,
-            budget_usd: config.execution.budget_usd.unwrap_or_default(),
+            budget_usd: None,
         },
         delivery: DELIVERY.into(),
     };
@@ -202,6 +328,52 @@ pub fn create_as(
     text.push('\n');
     crate::fs::write_atomic(&path, text.as_bytes())?;
     Ok(manifest)
+}
+
+/// Record each pinned task revision the user never accepted — an
+/// breakdown or task the runs own, pinned as it is — as `pinned` by
+/// `handover`, writing its snapshot when it is a new revision. With the
+/// lock held; the text must still be what readiness pinned.
+fn pin_agent_tasks(intake: &Intake, files: &[Pinned], handover: &str, who: &Decider) -> Result<()> {
+    use super::record::{Decision, DecisionKind};
+    let log = super::record::read(intake)?;
+    for p in files.iter().filter(|p| super::lint::run_owned(&p.file)) {
+        let in_force = log.iter().any(|d| {
+            d.file == p.file
+                && d.revision == p.revision
+                && d.sha256 == p.sha256
+                && matches!(d.decision, DecisionKind::Accepted | DecisionKind::Pinned)
+        });
+        if in_force {
+            continue;
+        }
+        let path = super::record::snapshot_path(intake, &p.file, p.revision);
+        if !path.is_file() {
+            let text = std::fs::read_to_string(intake.dir.join(&p.file))?;
+            if super::hash::sha256(&text) != p.sha256 {
+                bail!(
+                    "{} changed after readiness was checked; check again",
+                    p.file
+                );
+            }
+            super::record::write_snapshot(intake, &p.file, p.revision, &text)?;
+        }
+        super::record::append(
+            intake,
+            &Decision {
+                at: Utc::now(),
+                file: p.file.clone(),
+                revision: p.revision,
+                sha256: p.sha256.clone(),
+                decision: DecisionKind::Pinned,
+                channel: who.channel.into(),
+                by: who.by.clone(),
+                session: who.session.clone(),
+                note: format!("pinned by {handover} (owned by the runs)"),
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn git_head(root: &Path) -> Result<String> {
@@ -295,7 +467,7 @@ mod tests {
              ## Amend the contract when\nNever.\n\n## Open questions\n",
         )
         .unwrap();
-        for f in i.files() {
+        for f in i.user_files() {
             review::review(&i, &f).unwrap();
             review::accept(&i, &f, None).unwrap();
         }

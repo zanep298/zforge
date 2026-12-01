@@ -26,6 +26,10 @@ pub const SKILLS: &[(&str, &str)] = &[
         include_str!("../templates/skills/implement-minimal-patch.md"),
     ),
     (
+        "design-for-reuse.md",
+        include_str!("../templates/skills/design-for-reuse.md"),
+    ),
+    (
         "review-patch.md",
         include_str!("../templates/skills/review-patch.md"),
     ),
@@ -276,16 +280,19 @@ mod tests {
     #[test]
     fn agents_and_run_prompts_state_the_same_rules() {
         let code = agent("code-agent.md");
-        let contract = include_str!("../templates/contract.tmpl");
+        // The test rule is filled in by `run::contract`.
+        let contract = include_str!("../templates/contract.tmpl")
+            .replace("{{test_rule}}\n", crate::run::contract::test_rule());
         for h in crate::intake::lint::CHANGE_SECTIONS {
             assert!(code.contains(h.name), "code-agent lacks {h}");
             assert!(contract.contains(h.name), "contract.tmpl lacks {h}");
         }
         for rule in [
-            "tests_may_change",
-            "write a change request rather than editing",
+            "makes its expectation",
+            "no change request for that",
             "push",
             "Binding decisions",
+            "Skeleton",
             "nearest existing code",
         ] {
             assert!(code.contains(rule) && contract.contains(rule), "{rule}");
@@ -296,7 +303,11 @@ mod tests {
         for rule in [
             "VERDICT: APPROVE",
             "VERDICT: CHANGES",
+            "MUST CHANGE:",
             "Binding decisions",
+            "Skeleton",
+            "DECISIONS:",
+            "not touched",
             "nearest existing code",
         ] {
             assert!(review.contains(rule) && prompt.contains(rule), "{rule}");
@@ -307,6 +318,7 @@ mod tests {
         for rule in [
             "VERDICT: APPROVE",
             "VERDICT: CHANGES",
+            "MUST CHANGE:",
             "nearest existing code",
             "actually runs",
             "regenerated with the project's command",
@@ -318,6 +330,19 @@ mod tests {
         }
         let minimal = include_str!("../templates/skills/implement-minimal-patch.md");
         assert!(minimal.contains("nearest existing code"));
+        // A direction outranks the code: coder, reviewer and the intake
+        // skill are told the same.
+        let intake = include_str!("../templates/skills/intake.md");
+        assert!(contract.contains("`DIR-nnn`"));
+        for text in [code, review, prompt, review_skill, minimal, intake] {
+            assert!(text.contains("`DIR-nnn`"));
+        }
+        // Reuse before new code: coder and reviewer are told the same.
+        let reuse = include_str!("../templates/skills/design-for-reuse.md");
+        assert!(contract.contains("already does nearly the same"));
+        for text in [code, review, prompt, review_skill, minimal, reuse] {
+            assert!(text.contains("already does nearly the same"));
+        }
         for rule in ["Generated files", "formatter and linter"] {
             assert!(code.contains(rule) && contract.contains(rule), "{rule}");
         }

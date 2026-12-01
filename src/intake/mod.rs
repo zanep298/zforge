@@ -69,6 +69,31 @@ impl Intake {
         })
     }
 
+    /// Whether the runs own this intake's breakdown and task files
+    /// (`lint::agent_owns_tasks`, read from the accepted 01-outcome, else
+    /// the current one): they are pinned as they are, never reviewed,
+    /// accepted or reconfirmed.
+    pub fn agent_owns_tasks(&self) -> bool {
+        let accepted = review::statuses(self).ok().and_then(|s| {
+            let a = s.into_iter().find(|s| s.file == lint::OUTCOME)?.accepted?;
+            record::read_snapshot(self, lint::OUTCOME, a.revision).ok()
+        });
+        let text = accepted.unwrap_or_else(|| {
+            std::fs::read_to_string(self.dir.join(lint::OUTCOME)).unwrap_or_default()
+        });
+        lint::agent_owns_tasks(&text)
+    }
+
+    /// The files the user reviews and accepts: every file but the
+    /// breakdown and tasks when the runs own them.
+    pub fn user_files(&self) -> Vec<String> {
+        let owned = self.agent_owns_tasks();
+        crate::knowledge::docs::DocSet::files(self)
+            .into_iter()
+            .filter(|f| !(owned && lint::run_owned(f)))
+            .collect()
+    }
+
     pub fn records_dir(&self) -> PathBuf {
         self.dir.join(RECORDS_DIR)
     }
@@ -127,6 +152,16 @@ impl crate::knowledge::docs::DocSet for Intake {
         issues.extend(crossref::lint(self, rel, text));
         issues.extend(readability::check_profile(rel, text, known.small));
         issues
+    }
+
+    fn check_acceptable(&self, rel: &str, _revision: u32, _text: &str) -> Result<()> {
+        if lint::run_owned(rel) && self.agent_owns_tasks() {
+            bail!(
+                "{rel} is the runs' own: the handover pins it as it is, never accepted \
+                 (`tasks: user` in 01-outcome's frontmatter keeps it with you)"
+            );
+        }
+        Ok(())
     }
 
     fn reconfirm_needed(&self, rel: &str) -> Result<bool> {

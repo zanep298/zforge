@@ -149,7 +149,12 @@ fn stub(rel: &str) -> String {
         "rules.md" => "Rules",
         _ => rel,
     };
-    format!("# {title}\n\n<!-- Drafted by `zforge onboard draft`, or by hand. -->\n\n## Open questions\n")
+    let direction = if rel == "rules.md" {
+        "<!-- Where you want the code to go, even where it is not there yet, goes under a\n     \"## Direction\" section as `- DIR-001: …` — no evidence needed. Directions are\n     yours to write; every intake, run and review gets them, above what the code shows. -->\n\n"
+    } else {
+        ""
+    };
+    format!("# {title}\n\n<!-- Drafted by `zforge onboard draft`, or by hand. -->\n\n{direction}## Open questions\n")
 }
 
 /// Write each of [`FILES`] from its stub wherever it does not exist yet
@@ -239,7 +244,7 @@ pub fn read_pinned(k: &Knowledge, pinned: &[Pinned]) -> Result<Vec<(String, Stri
         .collect()
 }
 
-/// Item IDs (`DOM-`, `CONV-`, `RULE-`) the project's accepted knowledge
+/// Item IDs (`DOM-`, `CONV-`, `RULE-`, `DIR-`) the project's accepted knowledge
 /// states right now — every id parsed from each of [`FILES`]'s *accepted*
 /// revision, if it has one (ONBOARD TASK-009, `intake::lint::Known`). A
 /// file never accepted, or a knowledge directory that does not exist yet,

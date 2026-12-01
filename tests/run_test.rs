@@ -54,9 +54,9 @@ fn a_run_fixes_the_task_in_its_worktree_and_is_verified() {
         .git(&["branch", "--list", "zforge/TASK-001/RUN-001"])
         .contains("RUN-001"));
 
-    // AC-04: the agent got the budget, headless, in the worktree.
+    // AC-04: the agent ran headless in the worktree, its cost not limited.
     let args = std::fs::read_to_string(p.marks.join("args")).unwrap();
-    assert!(args.contains("--max-budget-usd 3.00"), "{args}");
+    assert!(!args.contains("--max-budget-usd"), "{args}");
     assert!(args.contains("--dangerously-skip-permissions"), "{args}");
     let trace: serde_json::Value = serde_json::from_str(
         std::fs::read_to_string(p.run_dir("RUN-001").join("trace.jsonl"))
@@ -66,7 +66,9 @@ fn a_run_fixes_the_task_in_its_worktree_and_is_verified() {
             .unwrap(),
     )
     .unwrap();
-    assert!(trace["command"].to_string().contains("--max-budget-usd"));
+    assert!(trace["command"]
+        .to_string()
+        .contains("--dangerously-skip-permissions"));
 }
 
 /// MOC-C TASK-001 AC-01 and AC-03: the tested tree is sealed as the run's
@@ -136,8 +138,9 @@ fn a_verified_run_seals_the_tested_tree_as_its_output() {
 }
 
 /// MOC-C TASK-002 AC-01 and AC-05: a dependent task starts from its
-/// dependency's sealed output. TASK-002's agent changes nothing, so its
-/// tests pass only because TASK-001's fix is where it starts.
+/// dependency's sealed output. TASK-002's agent changes no code (it leaves
+/// a note), so its tests pass only because TASK-001's fix is where it
+/// starts.
 #[test]
 fn a_dependent_task_starts_from_its_dependencys_output() {
     let p = Project::new(3.0, 3);
@@ -149,7 +152,7 @@ fn a_dependent_task_starts_from_its_dependencys_output() {
         .unwrap()
         .to_string();
 
-    p.stub(&format!("cat {FIXTURE}"));
+    p.stub(&format!("echo work > notes.txt\ncat {FIXTURE}"));
     let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-002"]);
     assert!(out.status.success(), "{}", err(&out));
 
@@ -221,40 +224,27 @@ fn a_run_that_never_passes_fails_after_its_verifications() {
     );
 }
 
-/// AC-03 and AC-06: the budget is shared by every run of the task in the
-/// handover.
+/// A run is not limited by cost: a budget left in the config is ignored,
+/// every attempt runs, and what each call reported is recorded.
 #[test]
-fn a_run_stops_at_its_budget_and_the_next_one_is_refused() {
+fn a_run_is_not_limited_by_cost() {
     let p = Project::new(0.3, 3);
     p.stub(&format!("cat {FIXTURE}"));
 
     let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-001"]);
     assert!(!out.status.success());
-    let last = p.last("RUN-001");
-    assert_eq!(last["event"], "blocked", "{:?}", p.events("RUN-001"));
-    assert!(last["reason"].as_str().unwrap().starts_with("budget:"));
-    assert_eq!(
-        p.count("RUN-001", "attempt"),
-        2,
-        "no agent call after the budget ran out"
-    );
+    assert_eq!(p.last("RUN-001")["event"], "failed");
+    assert_eq!(p.count("RUN-001", "attempt"), 3, "every attempt ran");
     let args = std::fs::read_to_string(p.marks.join("args")).unwrap();
-    assert!(
-        args.lines()
-            .nth(1)
-            .unwrap()
-            .contains("--max-budget-usd 0.10"),
-        "second call gets what is left: {args}"
-    );
+    assert!(!args.contains("--max-budget-usd"), "{args}");
+    let cost = status_json(&p, "RUN-001")["state"]["cost_usd"]
+        .as_f64()
+        .unwrap();
+    assert!((cost - 3.0 * 0.2003).abs() < 0.001, "{cost}");
 
+    // Another run of the task is not refused either.
     let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-001"]);
-    assert!(!out.status.success());
-    assert!(
-        err(&out).contains("budget of TASK-001 in HANDOVER-001 is used up"),
-        "{}",
-        err(&out)
-    );
-    assert!(!p.run_dir("RUN-002").exists());
+    assert!(p.run_dir("RUN-002").exists(), "{}", err(&out));
 }
 
 /// Foreground Ctrl-C: the agent is stopped and the run recorded cancelled.
@@ -329,8 +319,8 @@ fn status_and_list_show_the_run() {
     for want in [
         "RUN-001 — TASK-001 of F/HANDOVER-001: verified",
         "branch zforge/TASK-001/RUN-001",
-        "budget $3.00, spent $0.20; 1 attempt(s), 1 verification(s)",
-        "attempt 1 started (up to $3.00)",
+        "  spent $0.20; 1 attempt(s), 1 verification(s)",
+        "attempt 1 started\n",
         "attempt 1 finished, exit 0, $0.20",
         "verified — candidate",
         "agent calls",
@@ -408,8 +398,7 @@ fn a_dead_background_worker_is_interrupted_and_retry_starts_over() {
     )
     .unwrap();
     assert_eq!(meta["retry_of"], "RUN-001");
-    let budget = meta["budget_usd"].as_f64().unwrap();
-    assert!((budget - (3.0 - 0.2003)).abs() < 0.001, "{budget}");
+    assert!(meta.get("budget_usd").is_none(), "{meta:?}");
     p.wait_for("RUN-002", "started");
     assert!(p.zforge(&["run", "cancel", "RUN-002"]).status.success());
 }
@@ -460,8 +449,8 @@ fn cancel_stops_a_background_run_while_the_agent_works() {
         serde_json::from_slice(&p.zforge(&["run", "status", "RUN-001", "--json"]).stdout).unwrap();
     assert_eq!(state["state"]["status"], "cancelled");
     assert_eq!(
-        state["state"]["cost_usd"], 3.0,
-        "the call in flight counts its allotment"
+        state["state"]["cost_usd"], 0.0,
+        "a call killed in flight reported no cost"
     );
 }
 
@@ -768,27 +757,6 @@ fn a_failed_agent_call_says_why() {
     );
 }
 
-/// An agent that stops at `--max-budget-usd` used the budget up: the run is
-/// blocked on it, not failed as if the agent had crashed (found on ONBOARD
-/// HANDOVER-005 TASK-007).
-#[test]
-fn an_agent_stopped_by_its_budget_blocks_the_run() {
-    let p = Project::new(3.0, 3);
-    p.stub(
-        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error_max_budget_usd\",\"is_error\":true,\"total_cost_usd\":3.01}'\nexit 1",
-    );
-    assert!(!p
-        .zforge(&["run", "HANDOVER-001", "--task", "TASK-001"])
-        .status
-        .success());
-    let last = p.last("RUN-001");
-    assert_eq!(last["event"], "blocked", "{last}");
-    assert!(
-        last["reason"].as_str().unwrap().starts_with("budget:"),
-        "{last}"
-    );
-}
-
 /// A complete request that names the task's requirement and task is not
 /// reported incomplete: IDs are checked against the handover's pinned
 /// 01-outcome and tasks (the linter used to be given none, so every REQ
@@ -1017,7 +985,7 @@ fn an_integration_run_checks_the_leaf_output() {
     let p = Project::new(3.0, 3);
     p.stub(&fix_and_report());
     verify_task(&p, "TASK-001");
-    p.stub(&format!("cat {FIXTURE}"));
+    p.stub(&format!("echo work > notes.txt\ncat {FIXTURE}"));
     let leaf = verify_task(&p, "TASK-002");
     let calls = std::fs::read_to_string(p.marks.join("cwd"))
         .unwrap()
@@ -1034,7 +1002,7 @@ fn an_integration_run_checks_the_leaf_output() {
     assert_eq!(meta["kind"], "integration");
     assert_eq!(meta["task"], "integration");
     assert_eq!(meta["branch"], "zforge/F/integration/RUN-003");
-    assert_eq!(meta["budget_usd"], 0.0);
+    assert!(meta.get("budget_usd").is_none(), "{meta}");
     assert_eq!(
         meta["checks"],
         serde_json::json!({"from": "config", "commands": ["sh test.sh"]})
@@ -1410,10 +1378,8 @@ fn an_interrupted_handover_resumes_and_runs_one_at_a_time() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("feature: verified"));
 }
 
-/// AC-04: cancelling a handover stops its loop and the agent at work. That
-/// agent call's allotment — all TASK-001 had — counts as spent (Mốc B), so
-/// running again refuses TASK-001 for its budget, says so, and still runs
-/// the task that does not depend on it.
+/// AC-04: cancelling a handover stops its loop and the agent at work;
+/// running again retries the cancelled task, since no budget holds it back.
 #[test]
 fn cancel_stops_a_background_handover() {
     let p = feature_project(3);
@@ -1466,16 +1432,15 @@ fn cancel_stops_a_background_handover() {
 
     std::fs::write(&wake, "").unwrap();
     let out = p.zforge(&["run", "HANDOVER-001"]);
-    assert!(!out.status.success());
+    assert!(out.status.success(), "{}", err(&out));
     assert!(
-        err(&out).contains("✗ TASK-001: budget of TASK-001 in HANDOVER-001 is used up"),
+        err(&out).contains("RUN-002 — TASK-001 (retries RUN-001)"),
         "{}",
         err(&out)
     );
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("TASK-001     cancelled"), "{text}");
-    assert!(text.contains("TASK-004     verified  RUN-002"), "{text}");
-    assert!(!p.run_dir("RUN-003").exists());
+    assert!(text.contains("TASK-001     verified  RUN-002"), "{text}");
+    assert!(text.contains("feature: verified"), "{text}");
 }
 
 /// `run wait <HANDOVER>` follows a background handover to its end.
@@ -1597,10 +1562,8 @@ fn a_changed_requirement_reruns_only_its_task_from_its_earlier_output() {
         .unwrap()
         .into_iter()
         .collect();
-    assert_eq!(
-        stale,
-        ["02-behavior.md", "04-breakdown.md", "tasks/TASK-002.md"]
-    );
+    // The breakdown and tasks are the runs': pinned afresh, never stale.
+    assert_eq!(stale, ["02-behavior.md"]);
     p.hand_over_again();
     let before = p.agent_calls();
 
@@ -1865,7 +1828,9 @@ fn a_run_that_changes_a_test_is_not_verified() {
         .expect("the pass was refused");
     assert_eq!(
         failed["failed_tests"],
-        serde_json::json!(["protected test changed: test.sh"])
+        serde_json::json!([
+            "protected test removed: test.sh: run by the test command, never changed"
+        ])
     );
     assert_eq!(p.last("RUN-001")["event"], "failed");
     assert!(status_json(&p, "RUN-001")["state"].get("output").is_none());
@@ -1877,7 +1842,7 @@ fn a_run_that_changes_a_test_is_not_verified() {
 fn an_agent_told_about_a_changed_test_can_restore_it() {
     let p = Project::new(3.0, 2);
     p.stub(&format!(
-        "if grep -q 'protected test changed: test.sh' {m}/prompt; then\n  \
+        "if grep -q 'test.sh: run by the test command' {m}/prompt; then\n  \
          git checkout -- test.sh\n  {fix}\nelse\n  {weaken}\nfi",
         m = p.marks.display(),
         fix = fix_and_report(),
@@ -1912,6 +1877,123 @@ fn a_contract_can_let_a_task_change_a_test() {
     let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
     assert!(out.status.success(), "{}", err(&out));
     assert_eq!(p.last("RUN-001")["event"], "verified");
+}
+
+/// Hand intake F's tasks to the runs (`tasks: agent` in 01-outcome) and
+/// hand it over again.
+fn agent_owns_tasks(p: &Project) {
+    p.amend("01-outcome.md", "# F\n", "---\ntasks: agent\n---\n\n# F\n");
+    p.hand_over_again();
+}
+
+/// Commit `tests/add.test.js` with `text`: a protected test the test
+/// command does not name.
+fn commit_js_test(p: &Project, text: &str) {
+    std::fs::create_dir_all(p.root.join("tests")).unwrap();
+    std::fs::write(p.root.join("tests/add.test.js"), text).unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "js",
+    ]);
+}
+
+/// A protected test may follow the change: no change request, no review
+/// while its assertions stay; the pass records which tests changed.
+#[test]
+fn a_task_may_update_a_protected_test() {
+    let p = Project::new(3.0, 1);
+    commit_js_test(&p, "test(\"adds\", () => expect(add(2, 3)).toBe(5));\n");
+    p.hand_over_again();
+    p.stub(&format!(
+        "printf 'test(\"adds\", () => expect(add(2, 3)).toBe(5)); // sum\\n' > tests/add.test.js\n{}",
+        fix_and_report()
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(
+        out.status.success(),
+        "{}\n{:?}",
+        err(&out),
+        p.events("RUN-001")
+    );
+    let last = p.last("RUN-001");
+    assert_eq!(last["event"], "verified");
+    assert_eq!(
+        last["tests_changed"],
+        serde_json::json!(["tests/add.test.js"])
+    );
+    assert_eq!(p.count("RUN-001", "reviewed"), 0);
+}
+
+/// A protected test left with fewer assertions is reviewed, though review
+/// is off, and the reviewer is told which.
+#[test]
+fn a_test_with_fewer_assertions_is_reviewed() {
+    let p = Project::new(3.0, 1);
+    commit_js_test(
+        &p,
+        "test(\"adds\", () => { expect(add(2, 3)).toBe(5); expect(add(1, 1)).toBe(2); });\n",
+    );
+    p.hand_over_again();
+    p.stub(
+        &coder_and_reviewer(&p, "true", "- tests/add.test.js: fine\nVERDICT: APPROVE").replace(
+            "fi\n",
+            "fi\nprintf 'test(\"adds\", () => { expect(add(2, 3)).toBe(5); });\\n' > tests/add.test.js\n",
+        ),
+    );
+
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(
+        out.status.success(),
+        "{}\n{:?}",
+        err(&out),
+        p.events("RUN-001")
+    );
+    assert_eq!(p.last("RUN-001")["event"], "verified");
+    assert_eq!(
+        p.count("RUN-001", "reviewed"),
+        1,
+        "reviewed though review is off"
+    );
+    let review = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(review.contains("## Protected tests changed"), "{review}");
+    assert!(review.contains("- `tests/add.test.js`"), "{review}");
+    assert!(review.contains("Fewer assertions than before"), "{review}");
+}
+
+/// The runs own the tasks, but a test removed from a protected file still
+/// fails the pass, before any review.
+#[test]
+fn an_agent_owned_task_may_not_remove_a_test() {
+    let p = Project::new(3.0, 1);
+    commit_js_test(&p, "test(\"adds\", () => expect(add(2, 3)).toBe(5));\n");
+    agent_owns_tasks(&p);
+    p.stub(&format!(
+        "printf '' > tests/add.test.js\n{}",
+        fix_and_report()
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(!out.status.success());
+    let failed = p
+        .events("RUN-001")
+        .into_iter()
+        .find(|e| e["event"] == "verify_failed")
+        .expect("the pass was refused");
+    assert_eq!(
+        failed["failed_tests"],
+        serde_json::json!(["protected test removed: tests/add.test.js: removed adds"])
+    );
+    assert_eq!(p.count("RUN-001", "reviewed"), 0);
+    let prompt = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(prompt.contains("## Tests you may update"), "{prompt}");
+    assert!(prompt.contains("under `Task\nchanges`"), "{prompt}");
 }
 
 // ─── what the agent gets besides the contract (run::agent_env) ──────────────
@@ -2035,6 +2117,96 @@ fn coder_and_reviewer(p: &Project, before_review: &str, review: &str) -> String 
     )
 }
 
+/// A task that cites a binding decision: the reviewer must say whether it
+/// is kept. An approval silent about it does not count; one that answers
+/// is recorded with the run's evidence.
+#[test]
+fn an_approval_answers_for_the_decisions_the_task_cites() {
+    let files = [
+        (
+            "01-outcome.md",
+            "# F\n\n## Yêu cầu\n\n- REQ-001: add trả về tổng\n\n## Câu hỏi còn mở\n".to_string(),
+        ),
+        (
+            "02-behavior.md",
+            "# B\n\n## Tình huống\nREQ-001: add 2 3 = 5.\n\n## Câu hỏi còn mở\n".to_string(),
+        ),
+        (
+            "03-solution.md",
+            "# S\n\n## Luồng\nSửa phép tính.\n\n## Quyết định bắt buộc\n\n\
+             | # | Decision |\n|---|---|\n| D-1 | add stays in lib.sh |\n| D-2 | No new file |\n\n\
+             ## Câu hỏi còn mở\n"
+                .to_string(),
+        ),
+        (
+            "04-breakdown.md",
+            "# K\n\n## Task\nTASK-001\n\n## Kiểm chứng tích hợp\nChạy test.\n\n## Câu hỏi còn mở\n"
+                .to_string(),
+        ),
+        (
+            "tasks/TASK-001.md",
+            task("TASK-001", "").replace("Chỉ sửa lib.sh.", "Chỉ sửa lib.sh (D-1)."),
+        ),
+    ];
+    let p = Project::with_files(3.0, 3, &files);
+    enable_review(&p);
+    let s = p.marks.join("silent");
+    let answer = |text: &str| {
+        serde_json::json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": 0.01, "result": text,
+        })
+        .to_string()
+    };
+    p.stub(&coder_and_reviewer(
+        &p,
+        &format!(
+            "if [ ! -e {s} ]; then touch {s}; printf '%s\\n' '{silent}'; exit 0; fi",
+            s = s.display(),
+            silent = answer("- lib.sh: correct\nVERDICT: APPROVE"),
+        ),
+        "DECISIONS:\n- D-1: kept — lib.sh:1\n- D-2: not touched\nVERDICT: APPROVE",
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-001"]);
+    assert!(
+        out.status.success(),
+        "{}\n{:?}",
+        err(&out),
+        p.events("RUN-001")
+    );
+    let events = p.events("RUN-001");
+    let reviews: Vec<&serde_json::Value> =
+        events.iter().filter(|e| e["event"] == "reviewed").collect();
+    assert_eq!(reviews.len(), 2, "{events:?}");
+    assert_eq!(reviews[0]["approved"], false);
+    let finding = reviews[0]["findings"][0].as_str().unwrap();
+    assert!(
+        finding.contains("D-1") && !finding.contains("D-2"),
+        "{finding}"
+    );
+    assert_eq!(reviews[1]["approved"], true);
+
+    let verified = p.last("RUN-001");
+    assert_eq!(verified["event"], "verified");
+    let decisions = &verified["evidence"]["decisions"];
+    assert_eq!(decisions[0]["id"], "D-1");
+    assert_eq!(decisions[0]["status"], "kept");
+    assert_eq!(decisions[0]["note"], "lib.sh:1");
+    assert_eq!(decisions[1]["status"], "not_touched");
+    let status =
+        String::from_utf8_lossy(&p.zforge(&["run", "status", "RUN-001"]).stdout).into_owned();
+    assert!(
+        status.contains("decisions: D-1 kept (lib.sh:1), D-2 not touched"),
+        "{status}"
+    );
+    let prompt = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(
+        prompt.contains("- D-1 (cited by the task)\n- D-2\n"),
+        "{prompt}"
+    );
+}
+
 #[test]
 fn an_approved_review_lets_the_run_be_verified() {
     let p = Project::new(3.0, 2);
@@ -2123,21 +2295,206 @@ fn a_task_can_skip_the_review_the_project_asks_for() {
     assert_eq!(p.agent_calls(), 1);
 }
 
+// ─── V153-001: a pass that changed nothing ──────────────────────────────────
+
+/// A stub that, called to code, runs `code`; called to review, answers
+/// `review`.
+fn code_then_review(p: &Project, code: &str, review: &str) -> String {
+    let result = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false,
+        "total_cost_usd": 0.01, "result": review,
+    });
+    format!(
+        "if head -1 {m}/prompt | grep -q '^# Review of leaf task'; then\n  \
+         printf '%s\\n' '{result}'\n  exit 0\nfi\n{code}",
+        m = p.marks.display(),
+        result = result.to_string().replace('\'', "'\\''"),
+    )
+}
+
+/// E-001 (RUN-160): the suite passes but the agent changed nothing. With
+/// review off a reviewer is still asked, and one that does not find the
+/// task already met keeps the run from being verified — so the task that
+/// depends on it never starts.
+#[test]
+fn a_pass_that_changed_nothing_is_not_verified() {
+    let p = Project::new(3.0, 2);
+    // The suite passes at the start: the bug is already fixed.
+    std::fs::write(p.root.join("lib.sh"), FIX).unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "fixed",
+    ]);
+    p.hand_over_again();
+    p.stub(&code_then_review(
+        &p,
+        &format!("cat {FIXTURE}"),
+        "- internal/adapter: the gRPC adapter the contract asks for does not exist\nVERDICT: CHANGES",
+    ));
+    let out = p.zforge(&["run", "HANDOVER-002"]);
+    assert!(!out.status.success());
+    let run = p.last("RUN-001");
+    assert_eq!(run["event"], "failed", "{:?}", p.events("RUN-001"));
+    let failed: Vec<serde_json::Value> = p
+        .events("RUN-001")
+        .into_iter()
+        .filter(|e| e["event"] == "verify_failed")
+        .collect();
+    assert!(!failed.is_empty());
+    let first = failed[0]["failed_tests"].to_string();
+    assert!(first.contains("no change: "), "{first}");
+    assert!(first.contains("gRPC adapter"), "{first}");
+    assert_eq!(p.count("RUN-001", "verified"), 0);
+    // The reviewer was told nothing changed.
+    let reviews = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(reviews.contains("## Nothing changed") || p.count("RUN-001", "reviewed") > 0);
+    // TASK-002 depends on TASK-001: it never ran.
+    let runs = p.zforge(&["run", "list", "--json"]);
+    let runs: serde_json::Value = serde_json::from_slice(&runs.stdout).unwrap();
+    assert!(
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["meta"]["task"] != "TASK-002"),
+        "{runs}"
+    );
+}
+
+/// An empty commit changes nothing either.
+#[test]
+fn an_empty_commit_is_no_change() {
+    let p = Project::new(3.0, 1);
+    std::fs::write(p.root.join("lib.sh"), FIX).unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "fixed",
+    ]);
+    p.hand_over_again();
+    p.stub(&code_then_review(
+        &p,
+        &format!(
+            "git -c user.email=a@a -c user.name=a commit -q --allow-empty -m done\ncat {FIXTURE}"
+        ),
+        "VERDICT: CHANGES",
+    ));
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(!out.status.success());
+    assert_eq!(p.count("RUN-001", "verified"), 0);
+    assert_eq!(p.count("RUN-001", "review_started"), 1);
+}
+
+/// A task already met at its start: nothing to change, and the reviewer
+/// confirms it — verified as a no-op, review off or not, and shown so.
+#[test]
+fn a_task_already_met_is_verified_as_a_no_op_after_a_review() {
+    let p = Project::new(3.0, 2);
+    std::fs::write(p.root.join("lib.sh"), FIX).unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "fixed",
+    ]);
+    p.hand_over_again();
+    p.stub(&code_then_review(
+        &p,
+        &format!("cat {FIXTURE}"),
+        "- lib.sh: add already sums; AC-01 holds (sh test.sh)\nVERDICT: APPROVE",
+    ));
+    let out = p.zforge(&["run", "HANDOVER-002", "--task", "TASK-001"]);
+    assert!(
+        out.status.success(),
+        "{}\n{:?}",
+        err(&out),
+        p.events("RUN-001")
+    );
+    let verified = p.last("RUN-001");
+    assert_eq!(verified["event"], "verified");
+    assert_eq!(verified["evidence"]["changed_files"], 0);
+    assert_eq!(verified["evidence"]["review"]["status"], "approved");
+    let prompt = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(prompt.contains("## Nothing changed"), "{prompt}");
+    let status = p.zforge(&["run", "status", "RUN-001"]);
+    let text = String::from_utf8_lossy(&status.stdout).into_owned();
+    assert!(text.contains("change: none"), "{text}");
+}
+
+/// V153-003: a verified pass says what it rested on; a run verified before
+/// that was recorded says its evidence is unknown, not clean.
+#[test]
+fn a_verified_run_shows_its_evidence() {
+    let p = Project::new(3.0, 2);
+    p.stub(&fix_and_report());
+    let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let verified = p.last("RUN-001");
+    assert_eq!(
+        verified["evidence"]["commands"],
+        serde_json::json!(["sh test.sh"])
+    );
+    assert_eq!(verified["evidence"]["review"]["status"], "skipped");
+    let text =
+        String::from_utf8_lossy(&p.zforge(&["run", "status", "RUN-001"]).stdout).into_owned();
+    assert!(text.contains("verified by `sh test.sh` (whole)"), "{text}");
+    assert!(
+        text.contains("review: skipped (execution.review is off)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("tests: every test the command ran passed"),
+        "{text}"
+    );
+    let json = status_json(&p, "RUN-001");
+    assert_eq!(json["state"]["evidence"]["review"]["status"], "skipped");
+
+    // The same record as an older zforge wrote it.
+    let events = p.run_dir("RUN-001").join("events.jsonl");
+    let text = std::fs::read_to_string(&events).unwrap();
+    let old: Vec<String> = text
+        .lines()
+        .map(|l| {
+            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+            v.as_object_mut().unwrap().remove("evidence");
+            v.to_string()
+        })
+        .collect();
+    std::fs::write(&events, old.join("\n") + "\n").unwrap();
+    let text =
+        String::from_utf8_lossy(&p.zforge(&["run", "status", "RUN-001"]).stdout).into_owned();
+    assert!(text.contains("evidence: unknown"), "{text}");
+}
+
 /// Before its first attempt the code agent is told which tests it may not
 /// change — here the script the test command names.
 #[test]
-fn the_first_prompt_names_the_tests_the_agent_must_not_change() {
+fn the_first_prompt_names_the_protected_tests() {
     let p = Project::new(3.0, 2);
     p.stub(&fix_and_report());
     let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-001"]);
     assert!(out.status.success(), "{}", err(&out));
     let prompt = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
-    assert!(prompt.contains("## Tests you must not change"), "{prompt}");
+    assert!(prompt.contains("## Tests you may update"), "{prompt}");
     assert!(
-        prompt.contains("`test.sh` (named by the test command)"),
+        prompt.contains("`test.sh` (named by the test command: never changed)"),
         "{prompt}"
     );
-    assert!(prompt.contains("write a change request"), "{prompt}");
+    assert!(prompt.contains("no change request is needed"), "{prompt}");
     assert!(!prompt.contains("{{protected_tests}}"), "{prompt}");
 }
 
@@ -2251,4 +2608,189 @@ fn compare_shows_two_runs_side_by_side() {
 
     let one = p.zforge(&["run", "compare", "RUN-001"]);
     assert!(!one.status.success(), "one run is not a comparison");
+}
+
+/// `execution.notify_command` runs once when a handover's loop ends, with
+/// what ended in its environment.
+#[test]
+fn the_notify_command_is_told_how_a_handover_ended() {
+    let p = Project::with(3.0, 2, &[("TASK-001", "")], "sh test.sh");
+    let seen = p.marks.join("notified");
+    let cfg = p.root.join(".zforge/config.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        format!(
+            "{text}  notify_command: echo \"$ZFORGE_HANDOVER $ZFORGE_RESULT|$ZFORGE_SUMMARY\" >> {}\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    p.stub(&fix_and_report());
+
+    let out = p.zforge(&["run", "HANDOVER-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let notified = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(notified.lines().count(), 1, "{notified}");
+    assert!(
+        notified.starts_with("HANDOVER-001 verified|F/HANDOVER-001 verified — tasks: 1 verified, integration verified"),
+        "{notified}"
+    );
+}
+
+/// `execution.parallel`: independent ready tasks run at the same time,
+/// each in its own worktree, and the handover still ends verified.
+#[test]
+fn independent_tasks_run_side_by_side() {
+    let p = feature_project(3);
+    let cfg = p.root.join(".zforge/config.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, text.replace("parallel: 1", "parallel: 3")).unwrap();
+    // The task from the worktree's branch: the shared prompt file is not
+    // safe to read when agents overlap. Each records when it started and
+    // ended, holding on long enough for the other to start.
+    p.stub(&format!(
+        "task=$(git rev-parse --abbrev-ref HEAD | cut -d/ -f2)\n\
+         {now} > {m}/$task.start\nsleep 1\n{fix}\ntouch \"$task.done\"\n\
+         {now} > {m}/$task.end",
+        now = "perl -MTime::HiRes=time -e 'printf \"%d\\n\", time * 1e6'",
+        m = p.marks.display(),
+        fix = fix_and_report(),
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("feature: verified"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let at = |f: &str| -> u128 {
+        std::fs::read_to_string(p.marks.join(f))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    // TASK-001 and TASK-004 depend on nothing: they overlapped.
+    assert!(
+        at("TASK-004.start") < at("TASK-001.end") && at("TASK-001.start") < at("TASK-004.end"),
+        "TASK-001 and TASK-004 ran one after the other"
+    );
+    // TASK-002 waited for TASK-001.
+    assert!(at("TASK-002.start") > at("TASK-001.end"));
+}
+
+/// The runs own the tasks: an agent that finds work no task covers writes
+/// it as a task file; once its run is verified the task is numbered,
+/// pinned and run by the same loop. One serving no accepted requirement
+/// is refused.
+#[test]
+fn a_run_adds_a_task_the_loop_then_runs() {
+    let p = Project::with(3.0, 3, &[("TASK-001", "")], "sh test.sh");
+    std::fs::write(
+        p.marks.join("extra.md"),
+        task("TASK-900", "TASK-001").replace("# TASK-900", "# TASK-900 — the extra work"),
+    )
+    .unwrap();
+    std::fs::write(p.marks.join("bad.md"), task_for("TASK-901", "REQ-999", "")).unwrap();
+    p.stub(&per_task(
+        &p,
+        &format!(
+            "if [ \"$task\" = TASK-001 ]; then\n\
+             dir=$(sed -n 's/.*task file under `\\([^`]*\\)\\/`.*/\\1/p' {m}/prompt | head -1)\n\
+             mkdir -p \"$dir\" && cp {m}/extra.md \"$dir/a.md\" && cp {m}/bad.md \"$dir/b.md\"\nfi",
+            m = p.marks.display()
+        ),
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let e = err(&out);
+    assert!(e.contains("+ TASK-002 added by RUN-001 (TASK-001)"), "{e}");
+    assert!(
+        e.contains("task b.md from RUN-001 not added: REQ-999 is not an accepted requirement"),
+        "{e}"
+    );
+    assert_eq!(
+        states(&p, "HANDOVER-001"),
+        expect(&[("TASK-001", "verified"), ("TASK-002", "verified")])
+    );
+    // TASK-002 started from TASK-001's output, and the integration ran last.
+    let start = status_json(&p, "RUN-002")["meta"]["start"].clone();
+    assert_eq!(start["from"][0]["task"], "TASK-001");
+    assert_eq!(status_json(&p, "RUN-003")["meta"]["kind"], "integration");
+
+    let i = p.root.join(".zforge/intakes/F");
+    let written = std::fs::read_to_string(i.join("tasks/TASK-002.md")).unwrap();
+    assert!(
+        written.starts_with("---\nid: TASK-002\nparent: F\n"),
+        "{written}"
+    );
+    assert!(written.contains("# TASK-002 — the extra work"), "{written}");
+    let decisions = std::fs::read_to_string(i.join(".records/decisions.jsonl")).unwrap();
+    assert!(
+        decisions.contains("\"note\":\"added by RUN-001 (TASK-001) to HANDOVER-001\""),
+        "{decisions}"
+    );
+}
+
+/// `execution.max_added_tasks` caps what the runs add to one handover.
+#[test]
+fn added_tasks_are_capped_per_handover() {
+    let p = Project::with(3.0, 3, &[("TASK-001", "")], "sh test.sh");
+    let cfg = p.root.join(".zforge/config.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        text.replace("parallel: 1", "parallel: 1\n  max_added_tasks: 1"),
+    )
+    .unwrap();
+    std::fs::write(p.marks.join("extra.md"), task("TASK-900", "TASK-001")).unwrap();
+    p.stub(&per_task(
+        &p,
+        &format!(
+            "dir=$(sed -n 's/.*task file under `\\([^`]*\\)\\/`.*/\\1/p' {m}/prompt | head -1)\n\
+             if [ -n \"$dir\" ]; then mkdir -p \"$dir\" && cp {m}/extra.md \"$dir/a.md\" && cp {m}/extra.md \"$dir/b.md\"; fi",
+            m = p.marks.display()
+        ),
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let e = err(&out);
+    assert!(e.contains("+ TASK-002 added by RUN-001"), "{e}");
+    assert!(
+        e.contains("b.md from RUN-001 not added: HANDOVER-001 already has 1 added tasks"),
+        "{e}"
+    );
+    // Told nothing once the cap is reached: TASK-002's run adds none.
+    assert!(!e.contains("added by RUN-002"), "{e}");
+    assert_eq!(
+        states(&p, "HANDOVER-001"),
+        expect(&[("TASK-001", "verified"), ("TASK-002", "verified")])
+    );
+}
+
+/// A task run on its own (`--task`) adds its tasks too.
+#[test]
+fn a_single_task_run_adds_its_tasks() {
+    let p = Project::with(3.0, 3, &[("TASK-001", "")], "sh test.sh");
+    std::fs::write(p.marks.join("extra.md"), task("TASK-900", "TASK-001")).unwrap();
+    p.stub(&per_task(
+        &p,
+        &format!(
+            "dir=$(sed -n 's/.*task file under `\\([^`]*\\)\\/`.*/\\1/p' {m}/prompt | head -1)\n\
+             mkdir -p \"$dir\" && cp {m}/extra.md \"$dir/a.md\"",
+            m = p.marks.display()
+        ),
+    ));
+    let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    assert!(
+        err(&out).contains("+ TASK-002 added by RUN-001 (TASK-001)"),
+        "{}",
+        err(&out)
+    );
+    assert!(p.root.join(".zforge/intakes/F/tasks/TASK-002.md").is_file());
 }

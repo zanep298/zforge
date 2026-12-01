@@ -100,11 +100,35 @@ pub fn check_profile(rel: &str, text: &str, small: bool) -> Vec<Issue> {
         }
     }
 
+    if rel == super::lint::SOLUTION && touches_stored_data(&body) && !has_er_diagram(&body) {
+        issues.push(Issue::warning(
+            rel,
+            "changes stored data but has no ```mermaid erDiagram: under \"## Data model\", draw \
+             every table added or changed — columns, keys and relations — and the migration",
+        ));
+    }
+
     if draws_in_text(&body) {
         issues.push(Issue::warning(
             rel,
             "draws a diagram in text: use a ```mermaid block, one question per diagram, \
              about eight nodes",
+        ));
+    }
+
+    if rel == super::lint::SOLUTION
+        && !relaxed
+        && section(&sections(&body), super::lint::SKELETON).is_none()
+    {
+        issues.push(Issue::warning(
+            rel,
+            format!(
+                "has no \"{}\" section: list each production file the change adds or changes \
+                 with its responsibility, the public signatures and the core flow as numbered \
+                 comment steps, so the structure is decided before the code exists — or write \
+                 \"None: no new file or public signature.\"",
+                super::lint::SKELETON
+            ),
         ));
     }
     issues
@@ -152,6 +176,33 @@ fn requirement_id(line: &str) -> Option<&str> {
         .then_some(id)
 }
 
+/// Whether the text talks about stored data — a database, a migration, a
+/// column, a key — in English or Vietnamese.
+fn touches_stored_data(body: &str) -> bool {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b(database|migrations?|columns?|foreign key|primary key|create table|alter table|db table|cơ sở dữ liệu|bảng dữ liệu|cột)\b",
+        )
+        .expect("static regex")
+    })
+    .is_match(body)
+}
+
+/// Whether a ```mermaid block of `body` is an `erDiagram`.
+fn has_er_diagram(body: &str) -> bool {
+    let mut in_mermaid = false;
+    for line in body.lines() {
+        let t = line.trim();
+        if let Some(lang) = t.strip_prefix("```") {
+            in_mermaid = !in_mermaid && lang.trim().eq_ignore_ascii_case("mermaid");
+        } else if in_mermaid && t.starts_with("erDiagram") {
+            return true;
+        }
+    }
+    false
+}
+
 /// A fenced block that is not `mermaid` and uses box-drawing characters.
 fn draws_in_text(body: &str) -> bool {
     let mut fence: Option<bool> = None; // Some(is_mermaid) inside a block
@@ -172,8 +223,32 @@ fn draws_in_text(body: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The warnings for `rel`, the missing-skeleton one aside (it has its
+    /// own test).
     fn messages(rel: &str, text: &str) -> Vec<String> {
-        check(rel, text).into_iter().map(|i| i.message).collect()
+        check(rel, text)
+            .into_iter()
+            .map(|i| i.message)
+            .filter(|m| !m.starts_with("has no \"Skeleton\""))
+            .collect()
+    }
+
+    #[test]
+    fn a_full_solution_without_a_skeleton_is_told() {
+        let has = |rel: &str, text: &str, small: bool| {
+            check_profile(rel, text, small)
+                .iter()
+                .any(|i| i.message.starts_with("has no \"Skeleton\""))
+        };
+        let without = "# S\n\n## Summary\ns\n\n## Binding decisions\nNone.\n";
+        assert!(has("03-solution.md", without, false));
+        // The small profile's solution is its decisions only.
+        assert!(!has("03-solution.md", without, true));
+        assert!(!has("02-behavior.md", without, false));
+        for title in ["Skeleton", "Khung code"] {
+            let with = format!("{without}\n## {title}\nNone: no new file or public signature.\n");
+            assert!(!has("03-solution.md", &with, false), "{title}");
+        }
     }
 
     const GOOD: &str = "# F — Outcome\n\n## Summary\nFilter tasks by status. Decide: \
@@ -227,6 +302,28 @@ mod tests {
         let m = messages("01-outcome.md", &long);
         assert_eq!(m.len(), 1, "{m:?}");
         assert!(m[0].starts_with("REQ-002 is 32 words"), "{m:?}");
+    }
+
+    #[test]
+    fn stored_data_without_an_er_diagram_is_told() {
+        let text = "# S\n\n## Summary\ns\n\n## Flow\nAdd a column `tag` and a migration.\n";
+        assert!(messages("03-solution.md", text)
+            .iter()
+            .any(|m| m.contains("erDiagram")));
+        let drawn = format!("{text}\n## Data model\n```mermaid\nerDiagram\n  TASK {{\n    bigint id PK\n  }}\n```\n");
+        assert!(
+            messages("03-solution.md", &drawn).is_empty(),
+            "{:?}",
+            messages("03-solution.md", &drawn)
+        );
+        let vi = "# S\n\n## Summary\ns\n\n## Flow\nThêm cột `tag`.\n";
+        assert!(!messages("03-solution.md", vi).is_empty());
+        let none =
+            "# S\n\n## Summary\ns\n\n## Flow\nFilter in the listing; the table below binds it.\n";
+        assert!(messages("03-solution.md", none).is_empty());
+        assert!(messages("02-behavior.md", text)
+            .iter()
+            .all(|m| !m.contains("erDiagram")));
     }
 
     #[test]

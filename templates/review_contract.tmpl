@@ -9,6 +9,9 @@ run commands that change no tracked file: `git diff`, `git log`, and
 See the change with `git diff {{start}}` (the commit the task started from)
 and `git status`.
 {{review_scope}}
+{{ownership}}
+{{decisions}}
+{{no_change}}
 
 ## Check
 
@@ -17,7 +20,18 @@ and `git status`.
   not one skipped by an env var, build tag or `t.Skip`/`#[ignore]`.
 - Nothing outside the contract's output and constraints was changed; the
   binding decisions ("Binding decisions") are kept.
+- The solution's "Skeleton", when it has one, is followed: logic sits in
+  the file it names for that responsibility, public signatures are as
+  written, the steps run in its order. A production file or public
+  signature it does not have, or logic placed elsewhere, is a `VERDICT:
+  CHANGES` finding naming the skeleton line — private helpers, local names
+  and tests are the coder's.
 - No test was weakened, skipped or deleted to make the suite pass.
+- An existing protected test stays: zforge refuses a pass in which a
+  protected test file, test or case name is gone, unless the task's
+  `tests_may_change` names the file. Never ask for one to be deleted or
+  renamed, and code an existing test still exercises is not dead code — a
+  finding the coder can only meet by removing a test cannot be met.
 - No placeholder, dead code or debugging left in production paths.
 - Generated files (marked `Code generated … DO NOT EDIT` or produced by the
   project's generators) were regenerated with the project's command, not
@@ -26,14 +40,35 @@ and `git status`.
   project's conventions (shown or linked under "Project knowledge") and the
   nearest existing code in the module changed. A change that departs from
   them is a `VERDICT: CHANGES` finding.
+- A direction (`DIR-nnn`, under "Project knowledge") wins over the
+  conventions, the rules and the nearest existing code. New or changed code
+  that goes against one is a `VERDICT: CHANGES` finding naming the
+  direction; code that follows one is never a finding for differing from
+  the code around it.
+- Nothing new repeats what was there. For each function, type, table or
+  endpoint the change adds, look for code that already does nearly the same
+  — in the module, in the modules beside it that handle other cases of the
+  same kind, and in the project's shared packages. New code that differs
+  from existing code only in a value, a type name or a table name, or an
+  interface added with one implementation and no outside boundary behind
+  it, is a `VERDICT: CHANGES` finding — but only when you name the existing
+  code (`path:line`) and what to do with it: call it, or extend it with
+  which parameter, field or flag. Existing code changed so the task could
+  reuse it is inside the task, unless the contract forbids touching it.
 
 Ask for changes only for what breaks the contract or one of the points
-above — not for taste where the conventions and surrounding code are silent.
+above — not for taste where the conventions and surrounding code are silent,
+and never for reuse you cannot point to.
 
 ## Answer
 
-List each finding on its own line starting with `- `, naming the file and
-what must change. Then end with exactly one line:
+Say what you checked and found right in plain sentences. When something
+must change, write a line `MUST CHANGE:` and under it each finding on its
+own line starting with `- `, naming the file and what must change. Only
+those lines go back to the coder, as failures: put nothing there that is
+already right. When "Binding decisions to answer for" is above, write the
+`DECISIONS:` line and one `- D-n: kept|not touched|violated — …` line for
+each decision it lists. Then end with exactly one line:
 
     VERDICT: APPROVE
 

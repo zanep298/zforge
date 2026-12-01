@@ -120,9 +120,13 @@ pub fn review_all(intake: &Intake) -> Result<ReviewAll> {
 pub fn review_all_noted(intake: &Intake, note: &str) -> Result<ReviewAll> {
     let _lock = review::lock(intake)?;
     let log = record::read(intake)?;
+    // The breakdown and tasks the runs own are pinned by the handover as
+    // they are, never sent for the user's decision.
+    let owned = intake.agent_owns_tasks();
     let statuses: BTreeMap<String, _> = review::statuses(intake)?
         .into_iter()
         .filter(|s| STAGES.contains(&s.file.as_str()) || task_id(&s.file).is_some())
+        .filter(|s| !(owned && lint::run_owned(&s.file)))
         .map(|s| (s.file.clone(), s))
         .collect();
     let files: Vec<String> = statuses.keys().cloned().collect();
@@ -197,6 +201,24 @@ pub type Decided = (String, Result<Rev>);
 /// on a revision the user has not accepted yet.
 pub fn accept_all(intake: &Intake, files: &[String], who: &Decider) -> Result<Vec<Decided>> {
     let _lock = review::lock(intake)?;
+    accept_all_locked(intake, files, who)
+}
+
+/// [`accept_all`] with the intake's lock held.
+pub(crate) fn accept_all_locked(
+    intake: &Intake,
+    files: &[String],
+    who: &Decider,
+) -> Result<Vec<Decided>> {
+    // The breakdown and tasks the runs own are never accepted: the
+    // handover pins them as they are.
+    let owned = intake.agent_owns_tasks();
+    let files: Vec<String> = files
+        .iter()
+        .filter(|f| !(owned && lint::run_owned(f)))
+        .cloned()
+        .collect();
+    let files = &files[..];
     let pending: BTreeMap<String, u32> = review::statuses(intake)?
         .into_iter()
         .filter_map(|s| Some((s.file, s.in_review?.revision)))

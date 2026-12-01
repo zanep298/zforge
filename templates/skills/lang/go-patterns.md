@@ -35,19 +35,27 @@ if errors.Is(err, ErrNotFound) { ... }
 
 ## Interfaces
 
-- Define interfaces at the point of use, not at the point of implementation
-- Keep interfaces small — one or two methods is ideal
-- Accept interfaces, return concrete types
+- Depend on the concrete type by default. Add an interface only when two
+  implementations exist now, or at an outside boundary (another service, a
+  queue, the clock) the project already puts behind one
+- Never add an interface only to join two layers, or only so a test can
+  fake a type that has one implementation — test it the way the project's
+  existing tests do
+- When one is needed: define it where it is used, keep it to one or two
+  methods, and return concrete types
+- Cases that differ in values share one implementation — a parameter, a
+  field, a config entry — not one interface implementation each
 
 ```go
-// good — defined where it's consumed
-type OrderRepository interface {
-    FindByID(ctx context.Context, id int64) (*Order, error)
-    Save(ctx context.Context, o *Order) error
+// default — one implementation, used directly
+type OrderService struct {
+    repo *OrderRepository
 }
 
-type OrderService struct {
-    repo OrderRepository  // depends on interface
+// an interface where it earns its place: an outside boundary, defined by
+// the code that uses it
+type PaymentGateway interface {
+    Charge(ctx context.Context, orderID int64, amount Money) error
 }
 ```
 
@@ -58,7 +66,7 @@ type OrderService struct {
 - Unexport fields by default — expose behaviour through methods
 
 ```go
-func NewOrderService(repo OrderRepository) (*OrderService, error) {
+func NewOrderService(repo *OrderRepository) (*OrderService, error) {
     if repo == nil {
         return nil, errors.New("repo is required")
     }
@@ -70,7 +78,11 @@ func NewOrderService(repo OrderRepository) (*OrderService, error) {
 
 - Organize by feature: `internal/orders/`, `internal/auth/`
 - `internal/` for packages that must not be imported outside the module
-- Avoid `util/`, `common/`, `helpers/` — put code where it belongs
+- Code two or more features use lives once, in the shared package the
+  project already has for it (`pkg/…`, `internal/common/…`) — look there
+  before writing a helper, and add to it instead of copying between features
+- A new shared package is named for what it holds (`pagination`, `apperror`),
+  not `util` or `helpers`; do not create one for a single caller
 
 ## Context
 

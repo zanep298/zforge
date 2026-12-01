@@ -514,11 +514,11 @@ fn call_agent(
     outcome
 }
 
-struct RawResult {
-    text: String,
-    cost_usd: Option<f64>,
-    is_error: bool,
-    message: Option<String>,
+pub(crate) struct RawResult {
+    pub(crate) text: String,
+    pub(crate) cost_usd: Option<f64>,
+    pub(crate) is_error: bool,
+    pub(crate) message: Option<String>,
 }
 
 /// Pull the client's final answer out of a captured `--output-format
@@ -526,7 +526,7 @@ struct RawResult {
 /// call ended. Unlike `trace::claude::analyze` (which keeps that field only
 /// on an error, since a trace has no use for a successful run's whole
 /// answer), drafting needs the text either way.
-fn extract_result(stdout: &str) -> RawResult {
+pub(crate) fn extract_result(stdout: &str) -> RawResult {
     for line in stdout.lines().rev() {
         let t = line.trim();
         if t.is_empty() || !t.starts_with('{') {

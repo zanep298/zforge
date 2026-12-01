@@ -293,6 +293,7 @@ fn phase_agents_preload_their_skills() {
         vec![
             "zforge-write-tests-first",
             "zforge-implement-minimal-patch",
+            "zforge-design-for-reuse",
             "zforge-rust-patterns",
             "zforge-rust-testing"
         ]
@@ -830,4 +831,104 @@ fn plain_init_refreshes_what_an_older_zforge_wrote_and_keeps_edits() {
     let m: Value =
         serde_json::from_str(&std::fs::read_to_string(&store_manifest).unwrap()).unwrap();
     assert_eq!(m["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
+}
+
+/// `--agent <name> --fork opencode`: a client forked from OpenCode under
+/// another name gets OpenCode's files at paths carrying its own name, the
+/// project's runner is left alone, and the name is remembered.
+#[test]
+fn a_fork_of_opencode_is_set_up_at_its_own_paths() {
+    let env = Env::new(&["claude"]);
+    env.init(&["--agent", "claude"]);
+    env.init(&["--agent", "mycode", "--fork", "opencode"]);
+
+    assert_eq!(runner(&env), "claude", "a fork runs no task");
+    assert!(env.project.join("AGENTS.md").exists());
+    assert!(env
+        .read(".mycode/agents/code-agent.md")
+        .contains("code-agent"));
+    assert!(
+        !env.read(".mycode/agents/review-agent.md")
+            .contains("disallowedTools"),
+        "a Claude-only key"
+    );
+    assert!(!env.project.join(".opencode").exists());
+    assert!(!env.project.join("opencode.json").exists());
+
+    // No MCP server: a fork may leave MCP to its administrator. AGENTS.md
+    // names the shell commands instead.
+    let global = env.dir("xdg").join("mycode/mycode.json");
+    assert!(!global.exists());
+    assert!(!env.project.join("mycode.json").exists());
+    assert!(!env.dir("xdg").join("opencode").exists());
+    let agents_md = env.read("AGENTS.md");
+    assert!(!agents_md.contains("## MCP Tools"), "{agents_md}");
+    assert!(agents_md.contains("## zforge Commands"), "{agents_md}");
+    assert!(agents_md.contains("`zforge intake review <ID> --all"));
+    assert!(agents_md.contains("## Permissions"), "the rest is kept");
+    assert!(agents_md.contains("**Workflow manager:** zforge"));
+
+    // Remembered: the name alone is enough afterwards — and registering
+    // the MCP server is the user's own step.
+    let registry = std::fs::read_to_string(env.dir("zf").join("registry.yaml")).unwrap();
+    assert!(registry.contains("mycode: opencode"), "{registry}");
+    env.init(&["--agent", "mycode"]);
+    assert_eq!(runner(&env), "claude");
+    assert!(!global.exists());
+    let out = env.zforge(&["mcp", "register", "--agent", "mycode"]);
+    assert!(out.status.success());
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    assert_eq!(
+        cfg["mcp"]["zforge"]["command"],
+        serde_json::json!(["zforge", "mcp"])
+    );
+    assert!(cfg.get("$schema").is_none(), "not OpenCode's schema");
+
+    // A user's own keys in the fork's config survive a re-registration.
+    std::fs::write(
+        &global,
+        r#"{"theme":"dark","mcp":{"other":{"type":"local"}}}"#,
+    )
+    .unwrap();
+    let out = env.zforge(&["mcp", "register", "--agent", "mycode"]);
+    assert!(out.status.success());
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    assert_eq!(cfg["theme"], "dark");
+    assert_eq!(cfg["mcp"]["other"]["type"], "local");
+    assert_eq!(cfg["mcp"]["zforge"]["enabled"], true);
+}
+
+#[test]
+fn a_fork_needs_a_known_base_and_a_new_name() {
+    let env = Env::new(&["claude"]);
+    let fails = |args: &[&str], say: &str| {
+        let mut all = vec!["init", "--no-install", "--force"];
+        all.extend_from_slice(args);
+        let out = env.zforge(&all);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{args:?}");
+        assert!(err.contains(say), "{args:?}: {err}");
+    };
+    fails(&["--agent", "mycode"], "--fork opencode");
+    fails(&["--agent", "mycode", "--fork", "codex"], "opencode only");
+    fails(
+        &["--agent", "claude", "--fork", "opencode"],
+        "already knows",
+    );
+    fails(
+        &[
+            "--agent",
+            "mycode",
+            "--fork",
+            "opencode",
+            "--default-runner",
+            "mycode",
+        ],
+        "does not go with --fork",
+    );
+    assert!(!env.project.join(".zforge").exists(), "nothing was written");
+
+    // A first init with a fork alone: runs are Claude's.
+    env.init(&["--agent", "mycode", "--fork", "opencode"]);
+    assert_eq!(runner(&env), "claude");
 }
