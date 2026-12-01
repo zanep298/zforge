@@ -46,6 +46,8 @@ zforge is a single Rust binary (`src/main.rs`) with these modules:
 
 ### Multi-agent support
 
+A client forked from OpenCode under another name is set up with `zforge init --agent <name> --fork opencode` (`cli/fork.rs`, `Fork`): `AGENTS.md` and `.<name>/agents/` (models from `models.yaml` under the fork's own name) — and nothing under OpenCode's own paths. Init registers no MCP server for a fork: one may reserve MCP for its administrator (it then ignores, and warns about, an `mcp` section in the user's or project's config), so its `AGENTS.md` has "zforge Commands" (`templates/agents-cli-section.md`, shell commands) in place of "MCP Tools" (`init::cli_instructions`); `zforge mcp register --agent <name>` writes `mcp.zforge` into `$XDG_CONFIG_HOME/<name>/<name>.json` (`mcp_register::run_fork`) when the user asks. The name is recorded in the registry (`forks: {<name>: opencode}`), so `init --agent <name>`, `mcp register --agent <name>`, a re-render after `models set` and `--git-exclude` need no `--fork`. A fork is for intake work only: `runner.default` is kept as it was (`claude` on a first init, `RunnerChoice::Kept`; `--default-runner` is refused with `--fork`), runs still call `claude`, and there is no prompt hook — decisions are typed in a terminal.
+
 `zforge init --agent <target>` and `zforge mcp register --agent <target>` take `claude`, `codex`, `opencode` or `all`; `init` defaults to `claude`, `mcp register` to `all` (Claude is skipped when `claude` is not on PATH; the Codex/OpenCode config files are written either way). Agent detection in `cli/init/detect.rs` also auto-detects project language (Rust, Go, Flutter, etc.) to select appropriate skill bundles.
 
 

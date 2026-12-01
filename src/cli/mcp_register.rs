@@ -20,10 +20,7 @@ impl Agent {
             "claude" | "claude-code" => Ok(Agent::Claude),
             "codex" => Ok(Agent::Codex),
             "opencode" => Ok(Agent::OpenCode),
-            other => Err(anyhow!(
-                "unknown agent `{}` — expected one of: all, claude, codex, opencode",
-                other
-            )),
+            other => Err(crate::cli::fork::unknown(other)),
         }
     }
 }
@@ -59,6 +56,19 @@ pub fn run(agent: Agent, force: bool) -> Result<()> {
         Err(anyhow!("one or more registrations failed"))
     } else {
         Ok(())
+    }
+}
+
+/// Register zforge with a fork of OpenCode, in the fork's own user config.
+pub fn run_fork(fork: &crate::cli::fork::Fork, force: bool) -> Result<()> {
+    let outcome = match fork.global_config() {
+        Some(path) => register_opencode_like(&path, false, force),
+        None => Outcome::Skipped("could not resolve config directory".into()),
+    };
+    report(&fork.name, &outcome);
+    match outcome {
+        Outcome::Failed(_) => Err(anyhow!("registration failed")),
+        _ => Ok(()),
     }
 }
 
@@ -230,9 +240,15 @@ fn register_opencode(force: bool) -> Outcome {
     let Some(path) = opencode_config_path() else {
         return Outcome::Skipped("could not resolve config directory".into());
     };
+    register_opencode_like(&path, true, force)
+}
 
+/// Add `mcp.zforge` to an OpenCode-format config at `path`, keeping what
+/// is there. `schema`: a new file names OpenCode's schema (a fork's own
+/// file does not).
+fn register_opencode_like(path: &std::path::Path, schema: bool, force: bool) -> Outcome {
     let mut root: Value = if path.exists() {
-        match fs::read_to_string(&path) {
+        match fs::read_to_string(path) {
             Ok(s) if s.trim().is_empty() => json!({}),
             Ok(s) => match serde_json::from_str(&s) {
                 Ok(v) => v,
@@ -240,8 +256,10 @@ fn register_opencode(force: bool) -> Outcome {
             },
             Err(e) => return Outcome::Failed(format!("read {}: {e}", path.display())),
         }
-    } else {
+    } else if schema {
         json!({ "$schema": "https://opencode.ai/config.json" })
+    } else {
+        json!({})
     };
 
     if !root.is_object() {
@@ -277,7 +295,7 @@ fn register_opencode(force: bool) -> Outcome {
         Ok(s) => s + "\n",
         Err(e) => return Outcome::Failed(format!("serialize: {e}")),
     };
-    if let Err(e) = fs::write(&path, serialized) {
+    if let Err(e) = fs::write(path, serialized) {
         return Outcome::Failed(format!("write {}: {e}", path.display()));
     }
     Outcome::Registered

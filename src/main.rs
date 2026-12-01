@@ -79,9 +79,19 @@ enum Commands {
     /// Uses the global ~/.zforge/ store by default; pass --local to copy
     /// every template, agent definition, and skill into the project.
     Init {
-        /// Which AI coding agent to scaffold for: claude (default), codex, opencode, all.
+        /// Which AI coding agent to scaffold for: claude (default), codex, opencode, all
+        /// — or, with --fork, the name of a client forked from one of them.
         #[arg(long, default_value = "claude")]
         agent: String,
+        /// `--agent` names a client forked from this one (only `opencode`):
+        /// it gets AGENTS.md (naming zforge's shell commands) and the phase
+        /// agents in `.<agent>/agents/`. Remembered, so later commands need
+        /// only `--agent <name>`. No MCP server is registered (`zforge mcp
+        /// register --agent <name>` does that, in
+        /// `~/.config/<agent>/<agent>.json`), and runs still call the
+        /// project's runner.
+        #[arg(long, value_name = "BASE")]
+        fork: Option<String>,
         /// Refresh generated files (agent definitions, CLAUDE.md/AGENTS.md
         /// zforge wrote, settings merged). Of .zforge/config.yaml only the
         /// zforge-managed keys change (zforge.version, runner.default,
@@ -256,9 +266,13 @@ enum Commands {
 enum McpAction {
     /// Register zforge as an MCP server with one or more AI coding agents.
     Register {
-        /// Target agent: all (default), claude, codex, opencode.
+        /// Target agent: all (default), claude, codex, opencode — or a fork's name.
         #[arg(long, default_value = "all")]
         agent: String,
+        /// `--agent` names a client forked from this one (only `opencode`);
+        /// not needed once `zforge init --agent <name> --fork <base>` ran.
+        #[arg(long, value_name = "BASE")]
+        fork: Option<String>,
         /// Re-register if already present.
         #[arg(long)]
         force: bool,
@@ -318,22 +332,35 @@ fn dispatch_unit(command: Commands) -> Result<()> {
             default_runner,
             no_install,
             git_exclude,
-        } => cli::init::run(cli::init::InitOptions {
-            agent: cli::mcp_register::Agent::parse(&agent)?,
-            force,
-            local,
-            no_register,
-            name,
-            switch,
-            default_runner,
-            install_missing: !no_install,
-            git_exclude,
-        }),
+            fork,
+        } => {
+            let fork = cli::fork::resolve(&agent, fork.as_deref())?;
+            let agent = match &fork {
+                // Ignored when a fork is set up.
+                Some(_) => cli::mcp_register::Agent::OpenCode,
+                None => cli::mcp_register::Agent::parse(&agent)?,
+            };
+            cli::init::run(cli::init::InitOptions {
+                agent,
+                force,
+                local,
+                no_register,
+                name,
+                switch,
+                default_runner,
+                install_missing: !no_install,
+                git_exclude,
+                fork,
+            })
+        }
         Commands::Install { force } => cli::install::run(force),
         Commands::Update => cli::update::run(),
         Commands::Mcp { action } => match action {
             None => mcp::run(),
-            Some(McpAction::Register { agent, force }) => {
+            Some(McpAction::Register { agent, force, fork }) => {
+                if let Some(fork) = cli::fork::resolve(&agent, fork.as_deref())? {
+                    return cli::mcp_register::run_fork(&fork, force);
+                }
                 let target = cli::mcp_register::Agent::parse(&agent)?;
                 cli::mcp_register::run(target, force)
             }

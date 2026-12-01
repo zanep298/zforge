@@ -128,7 +128,12 @@ pub(crate) fn entries(root: &Path) -> Vec<String> {
             out.push(name.to_string());
         }
     }
-    for dir in AGENT_DIRS {
+    let forks = crate::cli::fork::known();
+    let fork_dirs: Vec<String> = forks.iter().map(|f| f.agents_dir()).collect();
+    for dir in AGENT_DIRS
+        .into_iter()
+        .chain(fork_dirs.iter().map(String::as_str))
+    {
         for (name, _) in crate::embedded::AGENTS {
             let rel = format!("{dir}/{name}");
             if root.join(&rel).is_file() {

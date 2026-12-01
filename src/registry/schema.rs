@@ -11,6 +11,10 @@ pub struct Registry {
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub agents: BTreeMap<String, AgentSpec>,
+    /// Clients forked from one zforge knows, under another name: fork →
+    /// base (`mycode: opencode`). See `cli::fork`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub forks: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
