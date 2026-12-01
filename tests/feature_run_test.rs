@@ -596,3 +596,68 @@ fn a_tiny_intake_runs_to_a_verified_feature() {
     assert_eq!(status_json(&p, "RUN-002")["meta"]["kind"], "integration");
     assert_eq!(p.last("RUN-002")["event"], "verified");
 }
+
+/// `zforge run walkthrough`: refused until the integration is verified;
+/// then one read-only agent call on the integration's output, its
+/// citations checked against that output, written beside the run's result
+/// — and the user's checkout left as it was.
+#[test]
+fn a_walkthrough_explains_a_verified_feature_and_checks_its_citations() {
+    let p = Project::with(3.0, 3, &[("TASK-001", "")], "Chạy test.");
+    let answer = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "total_cost_usd": 0.02,
+        "result": "## 1. add trả về tổng — REQ-001\nFlow: `lib.sh:1` add\n- `nope.sh:9` gọi add.\n",
+    })
+    .to_string();
+    p.stub(&format!(
+        "if head -1 {m}/prompt | grep -q '^# Walkthrough of'; then\n  printf '%s\\n' '{answer}'\n  \
+         exit 0\nfi\n{}",
+        per_task(&p, ""),
+        m = p.marks.display(),
+    ));
+
+    let early = p.zforge(&["run", "walkthrough", "HANDOVER-001"]);
+    assert!(!early.status.success());
+    assert!(err(&early).contains("not verified"), "{}", err(&early));
+
+    let out = p.zforge(&["run", "HANDOVER-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let before = checkout(&p);
+
+    let out = p.zforge(&["run", "walkthrough", "HANDOVER-001"]);
+    assert!(out.status.success(), "{}", err(&out));
+    let text = std::fs::read_to_string(p.root.join(".zforge/runs/RUN-002/walkthrough.md")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), text);
+    assert!(text.contains("Flow: `lib.sh:1` add"), "{text}");
+    assert!(
+        text.contains("## Citations zforge could not confirm")
+            && text.contains("- `nope.sh:9 — no such file in the output`")
+            && !text.contains("- `lib.sh:1"),
+        "{text}"
+    );
+    assert!(
+        err(&out).contains("1 citation(s) could not be confirmed"),
+        "{}",
+        err(&out)
+    );
+
+    // Read-only, on the integration's output, in a checkout that is gone.
+    let prompt = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    let output = output_of(&p, "RUN-002");
+    assert!(prompt.contains(output.as_str().unwrap()), "{prompt}");
+    assert!(prompt.contains("REQ-001: add trả về tổng"), "{prompt}");
+    let args = std::fs::read_to_string(p.marks.join("args")).unwrap();
+    assert!(
+        args.lines()
+            .last()
+            .unwrap()
+            .contains("--disallowedTools Edit,Write,NotebookEdit"),
+        "{args}"
+    );
+    let cwd = std::fs::read_to_string(p.marks.join("cwd")).unwrap();
+    let dir = cwd.lines().last().unwrap();
+    assert!(dir.ends_with("walkthrough-RUN-002"), "{dir}");
+    assert!(!std::path::Path::new(dir).exists());
+    assert_eq!(checkout(&p), before);
+    assert_eq!(p.last("RUN-002")["event"], "verified", "no event is added");
+}

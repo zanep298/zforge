@@ -16,7 +16,8 @@ directly required by the current task.
 
 The boundary of acceptable change: the task contract — Output, Constraints,
 Autonomy (what you may decide) and the acceptance criteria — plus the Binding
-decisions in the accepted solution.
+decisions in the accepted solution and its Skeleton, when it has one (files,
+responsibilities, public signatures, step order).
 
 ## Expected Outputs
 

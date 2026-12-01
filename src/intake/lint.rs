@@ -54,6 +54,9 @@ pub const INTEGRATION: Heading = Heading::new("Integration verification", "Kiể
 pub const ACCEPTANCE: Heading =
     Heading::new("Acceptance and verification", "Acceptance và kiểm chứng");
 pub const BINDING_DECISIONS: Heading = Heading::new("Binding decisions", "Quyết định bắt buộc");
+/// 03-solution's structure of the code to come — files, responsibilities,
+/// public signatures, step order — which binds every task like a decision.
+pub const SKELETON: Heading = Heading::new("Skeleton", "Khung code");
 
 /// Sections a change request carries (workflow §8).
 pub const CHANGE_SECTIONS: [Heading; 5] = [

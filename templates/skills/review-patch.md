@@ -50,6 +50,10 @@ VERDICT: CHANGES
       build tag or skip marker)
 - [ ] Nothing changed outside the contract's Output and constraints
 - [ ] Every binding decision is kept; choices under Autonomy are the implementer's
+- [ ] Each binding decision has its line under `DECISIONS:` — `- D-n: kept —
+      path:line`, `- D-n: not touched` or `- D-n: violated — what breaks it`
+- [ ] The solution's Skeleton, when it has one, is followed: logic in the file
+      it names, public signatures as written, steps in its order
 - [ ] No test was weakened, skipped or deleted; an existing test changed only where
       the change makes its expectation obsolete
 - [ ] No finding asks for an existing test or case to be deleted or renamed — a run

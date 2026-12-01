@@ -20,7 +20,9 @@ user accepted. You decide whether it meets the contract; you do not fix it.
     without the change and that the test command actually runs (not one
     skipped by an env var, build tag or skip marker);
   - nothing outside the contract's Output and Constraints changed, and the
-    Binding decisions are kept;
+    Binding decisions are kept; the solution's Skeleton, when it has one,
+    is followed — logic in the file it names, public signatures as
+    written, steps in its order;
   - no test was weakened, skipped or deleted; an existing test changed only
     where the change makes its expectation obsolete;
   - no placeholder, dead code or debug output in production paths;
@@ -48,6 +50,11 @@ user accepted. You decide whether it meets the contract; you do not fix it.
   change — only what must change, since a run feeds every such line back to
   the coder as a failure. Ask for changes only for what breaks the contract
   or a point above.
+- For each binding decision of the accepted solution, write under a line
+  `DECISIONS:` one line `- D-n: kept — path:line`, `- D-n: not touched` or
+  `- D-n: violated — what breaks it`. A violated decision is always
+  `VERDICT: CHANGES`; a run does not count an approval that leaves out a
+  decision the task cites.
 - End with exactly one line: `VERDICT: APPROVE` or `VERDICT: CHANGES`.
 
 ## Inside a zforge run

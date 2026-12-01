@@ -59,6 +59,30 @@
      |-----|------------------|----------|
      | Status filter on `list` | tag filter, `src/list.rs` | extend the filter struct with `status`; no second query path | -->
 
+## Skeleton
+
+<!-- The structure the code will have, for the user to decide before any
+     code exists: each production file added or changed with its one
+     responsibility, the public signatures, and the core flow as numbered
+     comment steps — no bodies. It binds like a decision: a production file,
+     a public signature or a step order it does not have needs an amendment;
+     private helpers, local names and tests are the implementing agent's.
+     Write "None: no new file or public signature." when the change adds
+     none.
+
+     | File | Responsibility |
+     |------|----------------|
+     | `src/list.rs` | Parse `--status`, call the store, print |
+     | `src/store.rs` | Filter by status; no printing |
+
+     ```rust
+     // src/store.rs
+     pub fn list(&self, filter: &Filter) -> Result<Vec<Task>>
+     // 1. Reject an unknown status (D-1)
+     // 2. Read tasks
+     // 3. Keep those matching every field of `filter`
+     ``` -->
+
 ## Binding decisions
 
 <!-- What implementation may not change without an amendment. One row each.

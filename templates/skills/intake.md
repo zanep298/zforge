@@ -75,7 +75,11 @@ per intake.
 3. `03-solution.md` — the flow as a diagram, **Reuse** (`New | Similar
    existing | Decision`: for each thing the change adds, the existing code
    of the same kind and whether the new thing calls it, extends it, joins
-   it into one shared piece, or stays separate and why), then **Binding
+   it into one shared piece, or stays separate and why), **Skeleton**
+   (each production file added or changed with its one responsibility, the
+   public signatures, and the core flow as numbered comment steps — no
+   bodies; it binds like a decision, and is what the user reads to decide
+   where logic lives before any code exists), then **Binding
    decisions** as a table (`D-1 | Decision | Why | Rejected alternative`),
    kept apart from **Implementation suggestions**. Components, interfaces,
    assumptions and evidence go under `## Detail`.
@@ -217,6 +221,8 @@ Changing an intake after a handover, or answering a change request: follow
 - [ ] Every mandatory requirement has an ID and at least one task
 - [ ] Every task links to the requirements it serves and to nothing it invents
 - [ ] Binding decisions and suggestions are marked apart in 03-solution
+- [ ] 03-solution's Skeleton names every production file, its responsibility,
+      the public signatures and the step order — or says there is none
 - [ ] 03-solution's Reuse names, for each new thing, the existing code of the
       same kind and what was decided; no task copies what another already has
 - [ ] Tasks are slices of behavior, not layers; shared work is one earlier task

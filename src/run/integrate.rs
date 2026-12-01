@@ -505,6 +505,7 @@ fn seal(run: &Run, meta: &RunMeta, checks: &Checks, excused: Excused) -> Result<
                 review: ReviewEvidence::Skipped {
                     why: "an integration run calls no agent".into(),
                 },
+                decisions: Vec::new(),
             }),
         }),
         Err(e) => run.append(&RunEvent::Failed {

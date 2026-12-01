@@ -452,6 +452,7 @@ fn work(
         match (outcome.passed, candidate) {
             (true, Some(candidate)) => {
                 let mut reviewed: Option<&str> = None;
+                let mut decisions = Vec::new();
                 let changed = guard
                     .changed(&work_dir, &start)
                     .map_err(|e| Halt::Failed(format!("could not check the tests: {e:#}")))?;
@@ -524,6 +525,7 @@ fn work(
                             knowledge_items: &knowledge.items,
                         },
                         &candidate,
+                        &contract.cited_decisions(),
                     )?;
                     interrupted()?;
                     if !verdict.approved && no_change {
@@ -546,6 +548,7 @@ fn work(
                         );
                     }
                     reviewed = Some(why);
+                    decisions = verdict.decisions.clone();
                     if !verdict.approved {
                         return refused_pass(
                             run,
@@ -597,6 +600,7 @@ fn work(
                         not_checked: judged.not_checked.clone(),
                         changed_files: Some(files.len()),
                         review,
+                        decisions,
                     }),
                 })?;
             }

@@ -182,6 +182,42 @@ pub struct Evidence {
     pub changed_files: Option<usize>,
     /// Whether the pass was reviewed, and why or why not.
     pub review: ReviewEvidence,
+    /// What the reviewer answered for each binding decision (`D-n`) of the
+    /// accepted solution; empty when no review ran or it named none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<DecisionCheck>,
+}
+
+/// A reviewer's answer for one binding decision of the accepted solution.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DecisionCheck {
+    /// `D-1`.
+    pub id: String,
+    pub status: DecisionStatus,
+    /// Where it holds or what breaks it (`path:line`, a sentence).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionStatus {
+    /// The change follows it.
+    Kept,
+    /// The change does not reach it.
+    NotTouched,
+    /// The change goes against it.
+    Violated,
+}
+
+impl DecisionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::NotTouched => "not touched",
+            Self::Violated => "violated",
+        }
+    }
 }
 
 impl Evidence {
@@ -284,6 +320,9 @@ pub enum RunEvent {
         cost_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         findings: Vec<String>,
+        /// The reviewer's answer for each binding decision it named.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        decisions: Vec<DecisionCheck>,
     },
     /// The suite failed; the run goes back to work within the contract.
     VerifyFailed {
@@ -847,6 +886,7 @@ pub(crate) mod tests {
                 allotted_usd: Some(0.5),
                 cost_usd: Some(0.1),
                 findings: vec!["a: b".into()],
+                decisions: Vec::new(),
             })
             .unwrap();
         assert_eq!(done.cost_usd, 0.1);

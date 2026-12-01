@@ -292,6 +292,7 @@ mod tests {
             "no change request for that",
             "push",
             "Binding decisions",
+            "Skeleton",
             "nearest existing code",
         ] {
             assert!(code.contains(rule) && contract.contains(rule), "{rule}");
@@ -304,6 +305,9 @@ mod tests {
             "VERDICT: CHANGES",
             "MUST CHANGE:",
             "Binding decisions",
+            "Skeleton",
+            "DECISIONS:",
+            "not touched",
             "nearest existing code",
         ] {
             assert!(review.contains(rule) && prompt.contains(rule), "{rule}");

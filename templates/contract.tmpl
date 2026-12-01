@@ -12,6 +12,12 @@ current directory (this run's own git worktree) and nowhere else.
   conventions and the nearest existing code in the module you change —
   read neighbouring files first. Suggestions in the solution may be
   replaced by an equivalent; binding decisions ("Binding decisions") may not.
+- The solution's "Skeleton", when it has one, binds like a decision: the
+  production files, each one's responsibility, the public signatures and
+  the order of the steps are as written there. Private helpers, local
+  names and tests are yours. A production file, a public signature or a
+  step order it does not have is not yours to choose: write a change
+  request.
 - A direction (`DIR-nnn`, under "Project knowledge") is where the user wants
   the code to go. It wins over the conventions, the rules and the nearest
   existing code: where the code around you does it the old way, follow the

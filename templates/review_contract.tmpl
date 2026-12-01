@@ -10,6 +10,7 @@ See the change with `git diff {{start}}` (the commit the task started from)
 and `git status`.
 {{review_scope}}
 {{ownership}}
+{{decisions}}
 {{no_change}}
 
 ## Check
@@ -19,6 +20,12 @@ and `git status`.
   not one skipped by an env var, build tag or `t.Skip`/`#[ignore]`.
 - Nothing outside the contract's output and constraints was changed; the
   binding decisions ("Binding decisions") are kept.
+- The solution's "Skeleton", when it has one, is followed: logic sits in
+  the file it names for that responsibility, public signatures are as
+  written, the steps run in its order. A production file or public
+  signature it does not have, or logic placed elsewhere, is a `VERDICT:
+  CHANGES` finding naming the skeleton line — private helpers, local names
+  and tests are the coder's.
 - No test was weakened, skipped or deleted to make the suite pass.
 - An existing protected test stays: zforge refuses a pass in which a
   protected test file, test or case name is gone, unless the task's
@@ -59,7 +66,9 @@ Say what you checked and found right in plain sentences. When something
 must change, write a line `MUST CHANGE:` and under it each finding on its
 own line starting with `- `, naming the file and what must change. Only
 those lines go back to the coder, as failures: put nothing there that is
-already right. Then end with exactly one line:
+already right. When "Binding decisions to answer for" is above, write the
+`DECISIONS:` line and one `- D-n: kept|not touched|violated — …` line for
+each decision it lists. Then end with exactly one line:
 
     VERDICT: APPROVE
 

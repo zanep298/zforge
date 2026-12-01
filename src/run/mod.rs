@@ -27,6 +27,7 @@ pub mod review;
 pub mod scope;
 pub mod start;
 pub mod view;
+pub mod walkthrough;
 pub mod worktree;
 
 use std::path::{Path, PathBuf};

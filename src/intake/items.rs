@@ -209,6 +209,8 @@ pub fn parse(stage: &str, text: &str) -> Option<Parsed> {
             if p.items.is_empty() && words > 4 {
                 return None;
             }
+            // The skeleton binds every task, like "Must not change".
+            constraint(&mut p, lint::SKELETON);
         }
         "04-breakdown.md" => {
             for row in table_rows(&clean.lines().map(String::from).collect::<Vec<_>>()) {

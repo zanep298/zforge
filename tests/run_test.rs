@@ -2117,6 +2117,96 @@ fn coder_and_reviewer(p: &Project, before_review: &str, review: &str) -> String 
     )
 }
 
+/// A task that cites a binding decision: the reviewer must say whether it
+/// is kept. An approval silent about it does not count; one that answers
+/// is recorded with the run's evidence.
+#[test]
+fn an_approval_answers_for_the_decisions_the_task_cites() {
+    let files = [
+        (
+            "01-outcome.md",
+            "# F\n\n## Yêu cầu\n\n- REQ-001: add trả về tổng\n\n## Câu hỏi còn mở\n".to_string(),
+        ),
+        (
+            "02-behavior.md",
+            "# B\n\n## Tình huống\nREQ-001: add 2 3 = 5.\n\n## Câu hỏi còn mở\n".to_string(),
+        ),
+        (
+            "03-solution.md",
+            "# S\n\n## Luồng\nSửa phép tính.\n\n## Quyết định bắt buộc\n\n\
+             | # | Decision |\n|---|---|\n| D-1 | add stays in lib.sh |\n| D-2 | No new file |\n\n\
+             ## Câu hỏi còn mở\n"
+                .to_string(),
+        ),
+        (
+            "04-breakdown.md",
+            "# K\n\n## Task\nTASK-001\n\n## Kiểm chứng tích hợp\nChạy test.\n\n## Câu hỏi còn mở\n"
+                .to_string(),
+        ),
+        (
+            "tasks/TASK-001.md",
+            task("TASK-001", "").replace("Chỉ sửa lib.sh.", "Chỉ sửa lib.sh (D-1)."),
+        ),
+    ];
+    let p = Project::with_files(3.0, 3, &files);
+    enable_review(&p);
+    let s = p.marks.join("silent");
+    let answer = |text: &str| {
+        serde_json::json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": 0.01, "result": text,
+        })
+        .to_string()
+    };
+    p.stub(&coder_and_reviewer(
+        &p,
+        &format!(
+            "if [ ! -e {s} ]; then touch {s}; printf '%s\\n' '{silent}'; exit 0; fi",
+            s = s.display(),
+            silent = answer("- lib.sh: correct\nVERDICT: APPROVE"),
+        ),
+        "DECISIONS:\n- D-1: kept — lib.sh:1\n- D-2: not touched\nVERDICT: APPROVE",
+    ));
+
+    let out = p.zforge(&["run", "HANDOVER-001", "--task", "TASK-001"]);
+    assert!(
+        out.status.success(),
+        "{}\n{:?}",
+        err(&out),
+        p.events("RUN-001")
+    );
+    let events = p.events("RUN-001");
+    let reviews: Vec<&serde_json::Value> =
+        events.iter().filter(|e| e["event"] == "reviewed").collect();
+    assert_eq!(reviews.len(), 2, "{events:?}");
+    assert_eq!(reviews[0]["approved"], false);
+    let finding = reviews[0]["findings"][0].as_str().unwrap();
+    assert!(
+        finding.contains("D-1") && !finding.contains("D-2"),
+        "{finding}"
+    );
+    assert_eq!(reviews[1]["approved"], true);
+
+    let verified = p.last("RUN-001");
+    assert_eq!(verified["event"], "verified");
+    let decisions = &verified["evidence"]["decisions"];
+    assert_eq!(decisions[0]["id"], "D-1");
+    assert_eq!(decisions[0]["status"], "kept");
+    assert_eq!(decisions[0]["note"], "lib.sh:1");
+    assert_eq!(decisions[1]["status"], "not_touched");
+    let status =
+        String::from_utf8_lossy(&p.zforge(&["run", "status", "RUN-001"]).stdout).into_owned();
+    assert!(
+        status.contains("decisions: D-1 kept (lib.sh:1), D-2 not touched"),
+        "{status}"
+    );
+    let prompt = std::fs::read_to_string(p.marks.join("prompt")).unwrap();
+    assert!(
+        prompt.contains("- D-1 (cited by the task)\n- D-2\n"),
+        "{prompt}"
+    );
+}
+
 #[test]
 fn an_approved_review_lets_the_run_be_verified() {
     let p = Project::new(3.0, 2);

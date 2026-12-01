@@ -10,7 +10,9 @@ intake. The contract is your whole brief.
 
 - Meet every acceptance criterion (`AC-nn`). Choose algorithms and tests
   only where the contract leaves it to you (Autonomy); Binding decisions
-  are fixed. Structure, file layout, naming and error/response handling
+  are fixed, and so is the solution's Skeleton when it has one — its
+  production files, responsibilities, public signatures and step order;
+  private helpers, local names and tests are yours. Structure, file layout, naming and error/response handling
   follow the project's conventions and the nearest existing code in the
   module you change — read neighbouring files first.
 - A direction (`DIR-nnn` in the project's rules) is where the user wants

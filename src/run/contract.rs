@@ -13,7 +13,7 @@
 
 use super::record::{Checks, ChecksFrom};
 use crate::intake::handover::Manifest;
-use crate::intake::{hash, lint, record, Intake, STAGES};
+use crate::intake::{hash, items, lint, record, Intake, STAGES};
 use crate::knowledge::{self, select, Knowledge};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -482,7 +482,7 @@ impl Contract {
                 "\n## The runs own this task\n\nThe user settled 01-outcome, 02-behavior and \
                  03-solution; the breakdown and the task file below are the runs' own plan. \
                  Judge the work against the accepted stages: a departure from the task's text that the coder names in its summary \
-                 is fine when every requirement, behavior row, binding decision and \"Must not \
+                 is fine when every requirement, behavior row, binding decision, the skeleton and \"Must not \
                  change\" still holds.\n",
             );
         }
@@ -502,6 +502,60 @@ impl Contract {
             out.push_str("\nFewer assertions than before — look closely:\n\n");
             for f in &weakened.fewer_assertions {
                 out.push_str(&format!("- {f}\n"));
+            }
+        }
+        out
+    }
+
+    /// The binding decisions (`D-n`) the pinned 03-solution defines, with
+    /// each one's row.
+    fn decisions(&self) -> Vec<(String, String)> {
+        let Some(solution) = self.files.iter().find(|f| f.file == lint::SOLUTION) else {
+            return Vec::new();
+        };
+        let mut all: Vec<(String, String)> = items::parse(lint::SOLUTION, &solution.text)
+            .map(|p| p.items.into_iter().map(|(id, i)| (id, i.text)).collect())
+            .unwrap_or_default();
+        let number = |id: &str| id[2..].parse::<u32>().unwrap_or(u32::MAX);
+        all.sort_by_key(|(id, _)| number(id));
+        all
+    }
+
+    /// The binding decisions this task's pinned text cites and the pinned
+    /// solution defines: a review's approval must answer for each
+    /// (`review::judge`).
+    pub fn cited_decisions(&self) -> std::collections::BTreeSet<String> {
+        let (_, body) = lint::split_frontmatter(&self.task_file().text);
+        let cited = items::decision_refs(&lint::strip_comments(body));
+        self.decisions()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| cited.contains(id))
+            .collect()
+    }
+
+    /// The reviewer's `## Binding decisions to answer for` section; empty
+    /// when the accepted solution binds nothing.
+    fn decisions_block(&self) -> String {
+        let all = self.decisions();
+        if all.is_empty() {
+            return String::new();
+        }
+        let cited = self.cited_decisions();
+        let mut out = String::from(
+            "\n## Binding decisions to answer for\n\nBefore the verdict, write a line \
+             `DECISIONS:` and under it one line for each decision below, with where in the \
+             changed code it holds or what breaks it:\n\n    - D-1: kept — path/file.go:17\n    \
+             - D-2: not touched\n    - D-3: violated — path/file.go:84 does … before …\n\n\
+             `kept`: the change follows it, at that `path:line`. `not touched`: the change does \
+             not reach it. `violated`: the change goes against it — that alone is `VERDICT: \
+             CHANGES`. An approval that leaves out a decision marked `(cited by the task)` does \
+             not count.\n\n",
+        );
+        for (id, _) in &all {
+            match cited.contains(id) {
+                true => out.push_str(&format!("- {id} (cited by the task)\n")),
+                false => out.push_str(&format!("- {id}\n")),
             }
         }
         out
@@ -634,6 +688,7 @@ impl Contract {
                 self.review_scope.as_deref().unwrap_or(""),
             )
             .replace("{{ownership}}\n", &self.ownership_block(weakened, changed))
+            .replace("{{decisions}}\n", &self.decisions_block())
             .replace("{{no_change}}\n", if no_change { NO_CHANGE } else { "" })
             .replace("{{test_command}}", test_command)
             .replace("{{start}}", start)
@@ -734,13 +789,13 @@ fn change_scope(owned: bool) -> &'static str {
          stages and say what you did differently in your summary, under `Task\n\
          changes`: that needs no change request. Only when something the stages\n\
          fix must change — a requirement, a behavior row, a binding decision,\n\
-         \"Must not change\", the scope — or something outside this repository\n\
+         the skeleton, \"Must not change\", the scope — or something outside this repository\n\
          is needed, stop working on the code. Write a change request to\n\
          `{{change_request_path}}` with these sections, then end your turn:\n"
     } else {
         "If the task cannot be done without changing something the contract fixes —\n\
-         an output, an interface, a binding decision, an acceptance criterion, the\n\
-         scope or the permissions — stop working on the code. Write a change request\n\
+         an output, an interface, a binding decision, the skeleton, an acceptance\n\
+         criterion, the scope or the permissions — stop working on the code. Write a change request\n\
          to `{{change_request_path}}` with these sections, then end your turn:\n"
     }
 }

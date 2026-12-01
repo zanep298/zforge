@@ -28,6 +28,7 @@ intake new → write 01-outcome … 04-breakdown + tasks/ → review --all → p
 | Hand over | automatic once an acceptance leaves the intake ready (`execution.after_accept`), or `zforge handover <ID>` (accepts what is still under review first) | **user, in a terminal** |
 | Build every task, then check integration | `zforge run <HANDOVER> [--async]` | agent or user |
 | Follow a run or a handover | `zforge run status\|log\|cancel <ID>` | agent or user |
+| Understand what was built | `zforge run walkthrough <HANDOVER>` — once the integration is verified: the change in execution order, by requirement and decision, with checked `path:line` | agent or user |
 | Record what is built | `zforge knowledge index` | agent or user |
 
 Accepting, asking for changes and handing over are the user's decisions. They

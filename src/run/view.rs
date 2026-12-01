@@ -410,6 +410,19 @@ pub fn evidence_lines(state: &RunState) -> Vec<String> {
         ReviewEvidence::Skipped { why } => format!("review: skipped ({why})"),
         ReviewEvidence::Unknown => "review: unknown".to_string(),
     });
+    if !e.decisions.is_empty() {
+        out.push(format!(
+            "decisions: {}",
+            e.decisions
+                .iter()
+                .map(|d| match d.note.is_empty() {
+                    true => format!("{} {}", d.id, d.status.as_str()),
+                    false => format!("{} {} ({})", d.id, d.status.as_str(), d.note),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     match e.changed_files {
         Some(0) => out.push("change: none — the review found the task already met".to_string()),
         Some(n) => out.push(format!("change: {n} file(s) since the task started")),

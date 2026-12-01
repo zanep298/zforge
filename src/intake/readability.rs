@@ -115,6 +115,22 @@ pub fn check_profile(rel: &str, text: &str, small: bool) -> Vec<Issue> {
              about eight nodes",
         ));
     }
+
+    if rel == super::lint::SOLUTION
+        && !relaxed
+        && section(&sections(&body), super::lint::SKELETON).is_none()
+    {
+        issues.push(Issue::warning(
+            rel,
+            format!(
+                "has no \"{}\" section: list each production file the change adds or changes \
+                 with its responsibility, the public signatures and the core flow as numbered \
+                 comment steps, so the structure is decided before the code exists — or write \
+                 \"None: no new file or public signature.\"",
+                super::lint::SKELETON
+            ),
+        ));
+    }
     issues
 }
 
@@ -207,8 +223,32 @@ fn draws_in_text(body: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The warnings for `rel`, the missing-skeleton one aside (it has its
+    /// own test).
     fn messages(rel: &str, text: &str) -> Vec<String> {
-        check(rel, text).into_iter().map(|i| i.message).collect()
+        check(rel, text)
+            .into_iter()
+            .map(|i| i.message)
+            .filter(|m| !m.starts_with("has no \"Skeleton\""))
+            .collect()
+    }
+
+    #[test]
+    fn a_full_solution_without_a_skeleton_is_told() {
+        let has = |rel: &str, text: &str, small: bool| {
+            check_profile(rel, text, small)
+                .iter()
+                .any(|i| i.message.starts_with("has no \"Skeleton\""))
+        };
+        let without = "# S\n\n## Summary\ns\n\n## Binding decisions\nNone.\n";
+        assert!(has("03-solution.md", without, false));
+        // The small profile's solution is its decisions only.
+        assert!(!has("03-solution.md", without, true));
+        assert!(!has("02-behavior.md", without, false));
+        for title in ["Skeleton", "Khung code"] {
+            let with = format!("{without}\n## {title}\nNone: no new file or public signature.\n");
+            assert!(!has("03-solution.md", &with, false), "{title}");
+        }
     }
 
     const GOOD: &str = "# F — Outcome\n\n## Summary\nFilter tasks by status. Decide: \
