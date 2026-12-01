@@ -183,10 +183,23 @@ fn execute_task(project_root: &Path, run: &Run, meta: &RunMeta) -> Result<RunSta
             let outcome = work(project_root, run, meta, &contract, &config, &spec, timeout);
             finish(run, outcome)
         }
-        Err(e) => run.append(&RunEvent::Failed {
+        Err(e) => run.append(&failed_or_interrupted(format!("{e:#}"))),
+    }
+}
+
+/// How a run that could not go on ends: `failed` with `reason`, unless a
+/// signal was caught — then whatever broke broke because the run was being
+/// stopped (a child killed with it, a call cut short), and it is `cancelled`.
+fn failed_or_interrupted(reason: String) -> RunEvent {
+    match crate::process::interrupt_pending() {
+        Some(sig) => RunEvent::Cancelled {
             at: Utc::now(),
-            reason: format!("{e:#}"),
-        }),
+            reason: format!("interrupted by signal {sig}"),
+        },
+        None => RunEvent::Failed {
+            at: Utc::now(),
+            reason,
+        },
     }
 }
 
@@ -647,14 +660,8 @@ fn finish(run: &Run, outcome: Result<crate::orchestrator::LoopOutcome>) -> Resul
                     at: Utc::now(),
                     reason: r.clone(),
                 },
-                Some(Halt::Failed(r)) => RunEvent::Failed {
-                    at: Utc::now(),
-                    reason: r.clone(),
-                },
-                None => RunEvent::Failed {
-                    at: Utc::now(),
-                    reason: format!("{e:#}"),
-                },
+                Some(Halt::Failed(r)) => failed_or_interrupted(r.clone()),
+                None => failed_or_interrupted(format!("{e:#}")),
             };
             run.append(&event)?
         }
