@@ -419,8 +419,12 @@ fn a_small_intake_is_reviewed_accepted_and_handed_over() {
 /// `/handover` with files under review accepts exactly what the user was
 /// shown: when what is under review moved since, nothing is recorded.
 #[test]
+#[serial_test::serial]
 fn accept_and_hand_over_refuses_what_was_not_shown() {
     let p = Project::new(&[]);
+    // Readiness reads the agent registry in this process, not in a child:
+    // point it at the project's, as `Project::zforge` does for the binary.
+    std::env::set_var("ZFORGE_HOME", p.root.join(".home"));
     let out = p.zforge(&["intake", "review", "F-1", "--all"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let config = zforge::config::load_from(&p.root.join(".zforge/config.yaml")).unwrap();
