@@ -399,6 +399,14 @@ mod group {
     /// lock-free atomic loads. Runs with every forwarded signal blocked
     /// (see [`install_forwarding`]), so it never re-enters.
     extern "C" fn forward(sig: libc::c_int) {
+        // Recorded before any child is signalled: a thread that sees its
+        // child die of this signal must already find the interrupt, or it
+        // records the death as the child's own failure. (Atomic store:
+        // async-signal-safe.)
+        let caught = CATCH.load(Ordering::SeqCst);
+        if caught {
+            CAUGHT.store(sig, Ordering::SeqCst);
+        }
         signal_active(sig);
 
         const STEP_MS: u64 = 50;
@@ -417,9 +425,8 @@ mod group {
         signal_active(libc::SIGKILL);
 
         // A caller that catches interrupts records its own end; the children
-        // are already stopped. (Atomic store: async-signal-safe.)
-        if CATCH.load(Ordering::SeqCst) {
-            CAUGHT.store(sig, Ordering::SeqCst);
+        // are already stopped.
+        if caught {
             return;
         }
 
